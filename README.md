@@ -9,6 +9,10 @@ A local fleet operations console for inspecting NEDB shadow writes beside Postgr
 Use Python 3.11 or newer in a virtual environment. Install the dependencies while connected. On a platform with native wheels for NEDB and pgserver:
 
 ```sh
+export NEDB_PORTAL_READS=1
+export NITRO_NEDB_HYDRATION=true
+export NEDB_FAST_FSYNC=1
+
 python -m pip install -r requirements-local.txt
 python -m demo
 ```
