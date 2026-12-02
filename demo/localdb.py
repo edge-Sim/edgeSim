@@ -1,0 +1,52 @@
+"""Run pgserver's packaged Postgres binaries over authenticated loopback TCP."""
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import secrets
+import subprocess
+
+import psycopg
+from psycopg.conninfo import make_conninfo
+
+
+@contextmanager
+def local_database(root):
+    try:
+        import pgserver
+    except ImportError:
+        raise SystemExit("Install requirements-local.txt or set DEMO_DATABASE_URL to your local demo database.")
+    root = Path(root).resolve()
+    root.mkdir(mode=0o700, exist_ok=True)
+    cluster = root / "postgres"
+    password_file = root / "postgres.password"
+    binaries = Path(pgserver.__file__).parent / "pginstall" / "bin"
+    def command(name, *args, **options):
+        executable = binaries / (name + (".exe" if os.name == "nt" else ""))
+        return subprocess.run([str(executable), *map(str,args)], **options)
+
+    if not (cluster / "PG_VERSION").exists():
+        if not password_file.exists():
+            fd = os.open(password_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as handle:
+                handle.write(secrets.token_urlsafe(32) + "\n")
+        command("initdb", "-D", cluster, "-U", "edgesim", "--pwfile", password_file,
+                "--auth=scram-sha-256", "--encoding=UTF8", "--no-locale", check=True, stdout=subprocess.DEVNULL)
+    password = password_file.read_text().strip()
+    port = int(os.environ.get("EDGESIM_PG_PORT","55432"))
+    if not 1 <= port <= 65535:
+        raise ValueError("EDGESIM_PG_PORT must be between 1 and 65535")
+    running = command("pg_ctl","-D",cluster,"status",capture_output=True).returncode == 0
+    if running:
+        port = int((cluster / "postmaster.pid").read_text().splitlines()[3])
+    else:
+        command("pg_ctl","-D",cluster,"-l",root / "postgres.log","-w","-o",
+                f"-c unix_socket_directories='' -h 127.0.0.1 -p {port}","start",check=True)
+    try:
+        admin_dsn = make_conninfo(host="127.0.0.1",port=port,user="edgesim",password=password,dbname="postgres")
+        with psycopg.connect(admin_dsn, autocommit=True) as admin:
+            if not admin.execute("SELECT 1 FROM pg_database WHERE datname='edgesim'").fetchone():
+                admin.execute("CREATE DATABASE edgesim")
+        yield make_conninfo(admin_dsn, dbname="edgesim")
+    finally:
+        if not running:
+            command("pg_ctl","-D",cluster,"-m","fast","-w","stop",check=True)

@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b1119"><title>EdgeSim · Fleet operations</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/console.css"><link rel="stylesheet" href="/topology.css"><link rel="stylesheet" href="/fleet.css"><link rel="stylesheet" href="/deck.css"><link rel="stylesheet" href="/investigate.css">
+<script defer src="/topology.js"></script><script defer src="/investigate.js"></script><script defer src="/fleet.js"></script><script defer src="/deck.js"></script><script defer src="/rehearsal.js"></script><script defer src="/console.js"></script></head>
+<body><header class="mast"><div class="mastinner"><a class="brand" href="#overview" aria-label="EdgeSim overview"><span class="brandmark" aria-hidden="true"></span>EdgeSim</a><span class="mastline"></span><span class="maker">INTERCHAINED</span><nav aria-label="Console sections"><a href="#overview">Overview</a><a href="#operations">Operations</a><a href="#evidence">Journal</a></nav><span id="clock">— UTC</span></div></header>
+<main><section id="overview" aria-labelledby="page-title"><div class="intro"><div><div class="kicker"><span class="hairline"></span> NEDB SHADOW WRITE</div><h1 id="page-title">Fleet operations</h1></div><div class="intro-actions"><span id="mode" class="status">Connecting</span><button id="pause">Pause simulation</button><button id="verify" class="gold-btn">Verify journal <span aria-hidden="true">↗</span></button></div></div>
+<div class="metrics"><div><span>Fleet availability</span><strong id="availability">—</strong><small>devices reporting</small></div><div><span>Open incidents</span><strong id="alert-count">—</strong><small>Postgres alert state</small></div><div><span>Journal head</span><strong id="seq">—</strong><small>sealed sequence</small></div><div><span>Outbox backlog</span><strong id="backlog">—</strong><small>awaiting shadow write</small></div></div>
+<div class="panel topology-panel"><div class="panelhead"><h2>Live data path</h2><span class="legend"><i></i> Application <i></i> Journal</span></div><div id="topology"></div></div>
+<div id="walkthrough" class="walkthrough"></div></section>
+<section id="operations" class="section"><div class="sectionheading"><div class="kicker">POSTGRES</div><h2>Fleet &amp; incidents</h2><button id="live" hidden>Return to live</button></div><div class="opsgrid"><div id="fleet" class="panel"></div><div id="incidents" class="panel"></div></div></section>
+<section class="section" id="controls"><div class="sectionheading"><h2>Control deck</h2></div><div id="deck" class="panel"></div></section>
+<section class="section" id="evidence"><div class="sectionheading"><div class="kicker gold">NEDB</div><h2>Journal activity</h2></div><div class="panel" id="tail"></div></section>
+<footer><span>INTERCHAINED LLC</span><span>EdgeSim · Local simulation</span></footer></main>
+<div id="toast" role="status" aria-live="polite"></div><dialog id="investigation"><button class="dialog-close" aria-label="Close investigation">Close ×</button><div id="invest-body"></div></dialog>
+</body></html>

@@ -1,0 +1,68 @@
+(() => {
+  "use strict";
+  const byId = id => document.getElementById(id);
+  let state, historical, timer, refreshId = 0;
+  const clock = new Intl.DateTimeFormat("en-GB", {timeZone:"UTC",hour:"2-digit",minute:"2-digit",second:"2-digit"});
+  function notify(message) {
+    byId("toast").textContent = message;
+    clearTimeout(timer);
+    timer = setTimeout(() => byId("toast").textContent = "", 7000);
+  }
+  async function api(op, body) {
+    const response = await fetch("/api/" + op, body === undefined ? {} : {
+      method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)
+    });
+    if (!response.ok) {
+      const issue = await response.json().catch(() => ({}));
+      throw Error(issue.error || response.statusText);
+    }
+    return response.json();
+  }
+  async function openView(mode, target) {
+    if (!state) return;
+    return Investigate.open(mode, {state, api, record:typeof target === "string" ? {id:target} : target,
+      initialSeq:mode === "history" ? target : undefined, initialTime:mode === "temporal" ? target : undefined,
+      onRewind(data) {historical = data; render(); byId("operations").scrollIntoView();},
+      onLive() {historical = null; render();}
+    });
+  }
+  const ctx = {api, refresh, openView, notify};
+  function render() {
+    const error = state.writer_error || state.error;
+    const display = historical || state;
+    document.body.classList.toggle("historical", Boolean(historical));
+    byId("mode").textContent = error ? "Worker error" : historical ? "AS OF #" + historical.seq : state.running ? "Live simulation" : "Simulation paused";
+    byId("mode").title = error || "";
+    byId("clock").textContent = state.clock ? clock.format(new Date(state.clock)) + " UTC" : "— UTC";
+    byId("availability").textContent = state.fleet.filter(x => ["online","fault"].includes(x.status)).length + " / " + state.fleet.length;
+    byId("alert-count").textContent = state.alerts.filter(x => x.state === "open").length;
+    byId("seq").textContent = "#" + state.head.toLocaleString();
+    byId("backlog").textContent = state.backlog.toLocaleString();
+    byId("pause").textContent = state.running ? "Pause simulation" : "Resume simulation";
+    byId("live").hidden = !historical;
+    Topology.update(state);
+    Walkthrough.update(state);
+    FleetView.update(display, {...ctx,state,historical:Boolean(historical)});
+    Deck.update(state);
+  }
+  async function refresh() {
+    const id = ++refreshId;
+    const data = await api("state");
+    if (id === refreshId) {state = data; render();}
+  }
+  async function poll() {
+    try {await refresh();} catch (e) {byId("mode").textContent = "Connection interrupted"; notify(e.message);}
+    setTimeout(poll, 1200);
+  }
+  byId("verify").onclick = () => openView("verify");
+  byId("live").onclick = () => {historical = null; render();};
+  byId("pause").onclick = async () => {
+    if (!state) return;
+    try {await api(state.running ? "pause" : "resume", {}); await refresh();}
+    catch(e) {notify(e.message);}
+  };
+  document.querySelector(".dialog-close").onclick = () => byId("investigation").close();
+  Deck.init(ctx);
+  Walkthrough.init(ctx);
+  poll();
+})();
