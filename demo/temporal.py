@@ -1,7 +1,7 @@
 """Historical projections of sealed mutations from the embedded NEDB store."""
 from datetime import datetime, timezone
 import time
-from threading import Event, Lock
+from threading import Event, Lock, Thread
 
 
 
@@ -90,16 +90,41 @@ class LiveComparison:
         self.lock = Lock()
         self.rows = []
         self.address = None
+        self.preparer = None
+        self.prepare_error = None
         self.progress = {"stage": "Ready", "read": 0, "total": 0}
 
     def check(self):
         if self.shutdown.is_set() or self.closed.is_set():
             raise InterruptedError("Timestamp comparison stopped")
 
+    def prepare(self):
+        """Keep the replay prefix current while the operator inspects the console."""
+        with self.lock:
+            self.check()
+            if self.preparer is not None:
+                return
+            def load():
+                while not self.closed.is_set() and not self.shutdown.is_set():
+                    try:
+                        self._extend(*self.journal.sealed_tip())
+                    except InterruptedError:
+                        return
+                    except Exception as error:
+                        self.prepare_error = str(error)
+                        self.closed.wait(5)
+                    else:
+                        self.closed.wait(1)
+
+            self.preparer = Thread(target=load, name="prepare-temporal-history", daemon=True)
+            self.preparer.start()
+
     def close(self):
         self.closed.set()
         with self.lock:
             self.rows.clear()
+        if self.preparer is not None:
+            self.preparer.join()
 
     def rewind(self, seq):
         head, tip = self.journal.sealed_tip()
@@ -170,6 +195,8 @@ class LiveComparison:
                 if after >= target:
                     if after == target and tip is not None and self.address != tip:
                         raise RuntimeError("Cached prefix does not match the published NEDB tip")
+                    if after >= self.journal.head:
+                        self.prepare_error = None
                     return
                 end = min(after + 256, target)
                 self.progress = {"stage":"Reading sealed NEDB operations", "read":after, "total":target,

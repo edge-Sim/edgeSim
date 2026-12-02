@@ -102,9 +102,13 @@ class Runtime:
         with self.lock:
             return {"run_id": self.run_id, **console.live(self.store), **self.sim.status(), "head": self.journal.head,
                     "tail": self.journal.tail(16), "backlog": self.store.backlog(),
+                    "history_cached":len(self.comparison.rows), "history_prepare_error":self.comparison.prepare_error,
                     "verification": self.last_verify, "writer_error": self.writer_error}
 
     def action(self, op, body):
+        if op == "prepare-history":
+            self.comparison.prepare()
+            return {"preparing": True}
         if op == "history":
             seq = body["seq"]
             snapshot, stamp = self.comparison.rewind(seq)

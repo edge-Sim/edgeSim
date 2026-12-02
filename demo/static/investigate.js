@@ -153,20 +153,31 @@
     return card;
   }
 
-  function watchReplay(ctx, progress, active, onProgress) {
+  function watchReplay(ctx, progress, active, hintFor, onProgress) {
     const start = performance.now();
     let timer;
     let ended = false;
     const text = el("span", "", progress.textContent);
     const bar = el("progress", "iv-replay-progress");
     bar.setAttribute("aria-label", "Sealed operations read");
-    progress.replaceChildren(text, bar);
+    const hint = el("small", "iv-replay-hint");
+    hint.hidden = true;
+    // Only announce a change in guidance. Measurements update twice a second.
+    progress.removeAttribute("role");
+    bar.setAttribute("aria-live", "off");
+    hint.setAttribute("role", "status");
+    progress.replaceChildren(text, bar, hint);
     async function observe() {
       if (ended || !active() || !progress.isConnected) return;
       try {
         const info = await ctx.api("temporal/progress");
         if (ended || !active()) return;
         onProgress?.(info);
+        if (performance.now() - start >= 1800) {
+          const next = hintFor(info);
+          if (hint.textContent !== next) hint.textContent = next;
+          hint.hidden = false;
+        }
         const speed = info.ops_per_second;
         const pace = speed > 0 ? " · " + Math.round(speed).toLocaleString() + " ops/s · about " +
           Math.ceil((info.total - info.read) / speed) + " s remaining" : "";
@@ -226,7 +237,11 @@
       const progress = message("Reconstructing the fleet at #" + n + "…");
       output.replaceChildren(progress);
       loaded.hidden = true;
-      const stopWatching = watchReplay(ctx, progress, () => active() && token === request, info => {
+      const stopWatching = watchReplay(ctx, progress, () => active() && token === request,
+        info => info.cached_through > 0 && info.cached_through < n
+          ? "You can open the loaded fleet now, or keep this view open for sequence #" + n.toLocaleString() + "."
+          : "EdgeSim is reconstructing the fleet as it stood at sequence #" + n.toLocaleString() + ".",
+        info => {
         loadedSequence = info.cached_through;
         loaded.hidden = !(loadedSequence > 0 && loadedSequence < n);
         loaded.textContent = "View loaded fleet at #" + loadedSequence;
@@ -297,7 +312,10 @@
       if (!Number.isFinite(t.getTime())) return result.replaceChildren(message("Choose a valid local time.", true));
       const progress = message("Reading the sealed journal…");
       result.replaceChildren(progress);
-      const stopWatching = watchReplay(ctx, progress, () => active() && token === request);
+      const stopWatching = watchReplay(ctx, progress, () => active() && token === request,
+        info => ["Comparing arrival and source times", "Complete"].includes(info.stage)
+          ? "The journal pages are in memory. EdgeSim is assembling both views of the cutoff you selected."
+          : "Your cutoff stays fixed. A reading that arrived after reconnect can still belong to this moment. The next comparison can reuse these pages.");
       try {
         const data = await ctx.api("temporal", {at: t.toISOString()});
         if (!active() || token !== request) return false;

@@ -17,6 +17,8 @@ def rehearse(page, url):
     page.goto(url)
     page.locator(".fv-device").first.wait_for()
     assert page.locator(".fv-device").count() == 24
+    page.wait_for_function("""() => /in memory through #[1-9]/.test(
+        document.querySelector('#time-cache').textContent)""")
     page.get_by_role("button", name="Reconstruct this moment").click()
     assert page.locator("#time-old").text_content() == "161.31"
     assert page.locator("#time-new").text_content() == "325"

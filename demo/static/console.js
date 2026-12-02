@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const byId = id => document.getElementById(id);
-  let state, historical, refreshId = 0;
+  let state, historical, refreshId = 0, preparingRun;
   const clock = new Intl.DateTimeFormat("en-GB", {timeZone:"UTC",hour:"2-digit",minute:"2-digit",second:"2-digit"});
   function notify(message) {
     Guide.toast("Console", message);
@@ -68,6 +68,17 @@
     document.body.classList.toggle("historical", Boolean(historical));
     byId("mode").textContent = error ? "Worker error" : historical ? "AS OF #" + historical.seq : state.running ? "Live simulation" : "Simulation paused";
     byId("mode").title = error || "";
+    if (preparingRun !== state.run_id) {
+      const run = state.run_id;
+      preparingRun = run;
+      api("prepare-history", {}).catch(() => {
+        if (preparingRun === run) preparingRun = null;
+      });
+    }
+    const cached = state.history_cached || 0;
+    byId("time-cache").textContent = state.history_prepare_error ? "History preparation interrupted. Retrying the last incomplete page." :
+      cached < state.head ? "Journal history in memory through #" + cached.toLocaleString() + " · sealed head #" + state.head.toLocaleString()
+        : "Journal history in memory through #" + cached.toLocaleString();
     byId("clock").textContent = state.clock ? clock.format(new Date(state.clock)) + " UTC" : "— UTC";
     byId("availability").textContent = state.fleet.filter(x => ["online","fault"].includes(x.status)).length + " / " + state.fleet.length;
     byId("alert-count").textContent = state.alerts.filter(x => x.state === "open").length;

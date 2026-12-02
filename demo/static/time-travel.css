@@ -24,3 +24,5 @@ body.booting #time-travel {display:none}
 #time-return {margin-top:12px}
 
 .time-grid h3 small {display:inline-block;margin-left:.5em;font:10px var(--mono);letter-spacing:.08em;color:var(--muted)}
+
+#time-cache {margin-top:12px;color:var(--muted);font:12px var(--mono)}
