@@ -1,6 +1,7 @@
 """Historical projections of sealed mutations from the embedded NEDB store."""
 from datetime import datetime, timezone
 import json
+import time
 from threading import Event, Lock
 
 from .journal_recovery import digest
@@ -101,6 +102,27 @@ class LiveComparison:
         with self.lock:
             self.rows.clear()
 
+    def rewind(self, seq):
+        with self.lock:
+            self.check()
+            head, tip = self.journal.sealed_tip()
+            if isinstance(seq, bool) or not isinstance(seq, int) or not 0 <= seq <= head:
+                raise ValueError("Sequence is outside the sealed journal")
+            if seq > len(self.rows):
+                self._extend(head, tip)
+            snapshot = {t:{} for t in TABLES}
+            for i in range(seq):
+                if i % 256 == 0:
+                    self.check()
+                _, _, table, key, value = self.rows[i]
+                if value is None:
+                    snapshot[table].pop(key, None)
+                else:
+                    snapshot[table][key] = value
+            stamp = self.rows[seq-1][0].isoformat() if seq else None
+            self.progress = {"stage":"Complete", "read":seq, "total":seq}
+            return snapshot, stamp
+
     def compare(self, at):
         instant = _instant(at)
         with self.lock:
@@ -141,12 +163,15 @@ class LiveComparison:
     def _extend(self, head, tip):
         new = []
         address = tip
+        started = time.monotonic()
         for seq in range(head, len(self.rows), -1):
             self.check()
             if not address or len(address) != 64 or any(c not in "0123456789abcdef" for c in address):
                 raise RuntimeError("Invalid NEDB object address during timestamp comparison")
             if not new or len(new) % 64 == 0:
-                self.progress = {"stage":"Reading sealed NEDB operations", "read":len(self.rows)+len(new), "total":head}
+                rate = len(new) / max(.001, time.monotonic() - started)
+                self.progress = {"stage":"Reading sealed NEDB operations", "read":len(self.rows)+len(new),
+                                 "total":head, "ops_per_second":round(rate, 1)}
             data = (self.journal.path / "objects" / address[:2] / address[2:]).read_bytes()
             if digest(data) != address:
                 raise RuntimeError(f"NEDB object failed content verification at #{seq}")

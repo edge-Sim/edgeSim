@@ -96,6 +96,7 @@ class Rehearsal(unittest.TestCase):
                         self.assertEqual(counts["queued"], 0)
                         self.assertEqual(counts["generated"], remote_sealed)
                         views = believed_vs_true(journal, during)
+                        self.assertEqual(reader.rewind(opening_seq)[0], opening)
                         self.assertEqual(reader.compare(during), views)
                         self.assertEqual(reader.compare(during), views)
                         self.assertEqual(reader.compare(at(-3600)), believed_vs_true(journal, at(-3600)))

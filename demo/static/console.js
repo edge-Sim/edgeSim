@@ -28,8 +28,13 @@
   }
   let stopping = false;
   async function stopServer() {
-    await api("shutdown", {});
+    if (stopping) return;
     stopping = true;
+    try {await api("shutdown", {});} catch (error) {stopping = false; poll(); throw error;}
+    showShutdown();
+  }
+  function showShutdown() {
+    let receipt = "";
     document.querySelectorAll("dialog[open]").forEach(dialog => dialog.close());
     document.body.classList.add("booting");
     byId("boot-panel").hidden = false;
@@ -41,10 +46,12 @@
     const started = performance.now();
     const monitor = async () => {
       try {
-        await fetch("/api/startup", {cache:"no-store", signal:AbortSignal.timeout(1500)}).then(r => r.json());
+        const status = await fetch("/api/startup", {cache:"no-store", signal:AbortSignal.timeout(1500)}).then(r => r.json());
+        receipt = status.checkpoint || receipt;
+        byId("boot-title").textContent = [status.stage, receipt !== status.stage && receipt].filter(Boolean).join(" · ");
       } catch (error) {
         if (error.name !== "TimeoutError") {
-          byId("boot-title").textContent = "The console is offline.";
+          byId("boot-title").textContent = ["The console is offline.", receipt].filter(Boolean).join(" ");
           byId("mode").textContent = "Disconnected";
           return;
         }
@@ -52,7 +59,7 @@
       byId("boot-time").textContent = Math.floor((performance.now() - started) / 1000) + " s";
       setTimeout(monitor, 500);
     };
-    setTimeout(monitor, 400);
+    monitor();
   }
   const ctx = {api, refresh, openView, notify, stopServer};
   function render() {
@@ -96,6 +103,7 @@
       if (!state) {
         const boot = await api("startup");
         if (stopping) return;
+        if (boot.stopping) {stopping = true; showShutdown(); return;}
         byId("boot-title").textContent = boot.error || boot.stage;
         byId("boot-time").textContent = boot.elapsed + " s";
         byId("mode").textContent = boot.error ? "Startup stopped" : "Starting";

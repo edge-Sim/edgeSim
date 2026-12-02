@@ -153,57 +153,106 @@
     return card;
   }
 
+  function watchReplay(ctx, progress, active) {
+    const start = performance.now();
+    let timer;
+    let ended = false;
+    const text = el("span", "", progress.textContent);
+    const bar = el("progress", "iv-replay-progress");
+    bar.setAttribute("aria-label", "Sealed operations read");
+    progress.replaceChildren(text, bar);
+    async function observe() {
+      if (ended || !active() || !progress.isConnected) return;
+      try {
+        const info = await ctx.api("temporal/progress");
+        const speed = info.ops_per_second;
+        const pace = speed > 0 ? " · " + Math.round(speed).toLocaleString() + " ops/s · about " +
+          Math.ceil((info.total - info.read) / speed) + " s remaining" : "";
+        if (info.total > 0) {bar.max = info.total; bar.value = info.read;}
+        text.textContent = info.stage + " · " + info.read.toLocaleString() + " / " + info.total.toLocaleString() +
+          " operations" + pace + " · " + Math.floor((performance.now() - start) / 1000) + " s elapsed";
+      } catch { /* The replay request reports its error in this view. */ }
+      if (!ended) timer = setTimeout(observe, 450);
+    }
+    timer = setTimeout(observe, 250);
+    return () => {ended = true; clearTimeout(timer);};
+  }
+
   function renderHistory(body, ctx, dialog, active) {
     const head = ctx.state.head;
     const slider = el("input", "iv-slider");
-    Object.assign(slider, {type: "range", min: "0", max: String(head), value: String(ctx.initialSeq ?? head)});
+    Object.assign(slider, {type:"range", min:"0", max:String(head), value:String(ctx.initialSeq ?? head)});
     const label = el("label", "", "Committed sequence");
-    const seq = el("output", "iv-seq", "#" + head);
+    const exact = el("input", "iv-exact");
+    Object.assign(exact, {type:"number", required:true, min:"0", max:String(head), step:"1", value:slider.value});
+    exact.setAttribute("aria-label", "Exact journal sequence");
+    const seq = el("output", "iv-seq", "of #" + head);
     const output = group("iv-result");
-    const controls = group("iv-controls");
+    let request = 0, timer, current, loading = null, requested = null;
+    let resolvePreview;
+    const preview = new Promise(resolve => {resolvePreview = resolve;});
+    const closed = () => resolvePreview(false);
+    dialog.addEventListener("close", closed, {once:true});
+    function display(data) {
+      dialog.close();
+      ctx.onRewind(data);
+    }
     const show = button("View fleet at sequence", () => {
-      if (current && Number(slider.value) === current.seq) {
-        ctx.onRewind(current, current.seq);
-        dialog.close();
-      }
+      if (!exact.reportValidity()) return;
+      requested = Number(slider.value);
+      if (current?.seq === requested) return display(current);
+      show.textContent = "Opening fleet at #" + requested;
+      clearTimeout(timer);
+      if (loading !== requested) update();
     });
     label.append(slider);
-    const live = button("Back to live", () => { ctx.onLive(); dialog.close(); });
-    controls.append(label, seq, show, live);
-    body.append(controls, output);
-    let request = 0;
-    let timer;
-    let current, announced = false;
+    body.append(group("iv-controls", label, exact, seq, show,
+      button("Back to live", () => {dialog.close(); ctx.onLive();})), output);
+
     async function update() {
       const token = ++request;
       const n = Number(slider.value);
-      seq.textContent = "#" + n;
-      show.disabled = true;
+      loading = n;
+      const progress = message("Reconstructing the fleet at #" + n + "…");
+      output.replaceChildren(progress);
+      const stopWatching = watchReplay(ctx, progress, () => active() && token === request);
       try {
-        const data = await ctx.api("history", {seq: n});
+        const data = await ctx.api("history", {seq:n});
         if (!active() || token !== request || n !== Number(slider.value)) return false;
         current = data;
-        show.disabled = false;
-        output.replaceChildren(group("iv-split",
+        resolvePreview(data);
+        if (requested === n) display(data);
+        else output.replaceChildren(group("iv-split",
           projection("Postgres", ctx.state, "Application snapshot · " + time(ctx.state.clock), false),
           projection("NEDB", data, "AS OF #" + n + (data.transaction_time ? " · " + time(data.transaction_time) : ""), false)));
-        if (!announced) {
-          announced = true;
-          ctx.cue("Earlier records reconstructed", "The NEDB column shows the fleet at #" + n + ". The PostgreSQL column shows the application snapshot from when you opened this view.");
-        }
         return data;
-      } catch (err) {
-        if (active() && token === request) output.replaceChildren(message(err.message, true));
+      } catch (error) {
+        if (active() && token === request) {
+          output.replaceChildren(message(error.message, true));
+          resolvePreview(false);
+          requested = null;
+          show.textContent = "View fleet at sequence";
+        }
         return false;
+      } finally {
+        stopWatching();
+        if (token === request) loading = null;
       }
     }
-    slider.addEventListener("input", () => {
-      seq.textContent = "#" + slider.value;
-      show.disabled = true;
-      clearTimeout(timer);
-      timer = setTimeout(update, 120);
+    exact.addEventListener("input", () => {
+      if (!exact.value || !exact.validity.valid) return;
+      slider.value = exact.value;
+      slider.dispatchEvent(new Event("input"));
     });
-    return update();
+    slider.addEventListener("input", () => {
+      requested = null;
+      show.textContent = "View fleet at sequence";
+      exact.value = slider.value;
+      clearTimeout(timer);
+      timer = setTimeout(() => {if (active()) update();}, 160);
+    });
+    update();
+    return preview.finally(() => dialog.removeEventListener("close", closed));
   }
 
   function cutoff(state) {
@@ -229,18 +278,7 @@
       if (!Number.isFinite(t.getTime())) return result.replaceChildren(message("Choose a valid local time.", true));
       const progress = message("Reading the sealed journal…");
       result.replaceChildren(progress);
-      const start = performance.now();
-      let timer;
-      async function observe() {
-        if (!active() || token !== request || !progress.isConnected) return;
-        try {
-          const info = await ctx.api("temporal/progress");
-          progress.textContent = info.stage + " · " + info.read.toLocaleString() + " / " + info.total.toLocaleString() +
-            " operations · " + Math.floor((performance.now() - start) / 1000) + " s";
-        } catch { /* The comparison request reports errors. */ }
-        if (active() && token === request && progress.isConnected) timer = setTimeout(observe, 450);
-      }
-      timer = setTimeout(observe, 300);
+      const stopWatching = watchReplay(ctx, progress, () => active() && token === request);
       try {
         const data = await ctx.api("temporal", {at: t.toISOString()});
         if (!active() || token !== request) return false;
@@ -254,7 +292,7 @@
       } catch (err) {
         if (active() && token === request) result.replaceChildren(message(err.message, true));
         return false;
-      } finally {clearTimeout(timer);}
+      } finally {stopWatching();}
     }
     body.append(group("iv-controls", label, button("Compare", compare), button("Stop server", () => ctx.stopServer().catch(error => ctx.cue("Shutdown request failed", error.message)))), result);
     return compare();

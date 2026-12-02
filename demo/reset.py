@@ -6,6 +6,9 @@ import shutil
 
 from .store import Store
 
+from .journal_recovery import atomic_write
+
+RESET_MARKER = ".edgesim-resetting"
 MARKER = ".edgesim-directory"
 SIGNATURE = "EdgeSim local demo journal v1\n"
 
@@ -37,10 +40,11 @@ def reset_demo(store, path):
         db = conn.execute("SELECT current_database() AS name").fetchone()["name"]
         if db not in {"edgesim", "nedb_demo"} and not db.startswith("edgesim_test_"):
             raise ValueError("Reset requires a dedicated edgesim or nedb_demo database")
+        atomic_write(path / RESET_MARKER, SIGNATURE.encode())
         conn.execute("TRUNCATE public.shadow_outbox, public.readings, public.alerts, "
                      "public.operator_actions, public.devices RESTART IDENTITY")
     for child in path.iterdir():
-        if child.name != MARKER:
+        if child.name not in (MARKER, RESET_MARKER):
             if child.is_dir() and not child.is_symlink():
                 shutil.rmtree(child)
             else:
@@ -49,6 +53,7 @@ def reset_demo(store, path):
     journal = Journal(path)
     while store.backlog():
         journal.drain(store)
+    (path / RESET_MARKER).unlink()
     return journal
 
 

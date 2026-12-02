@@ -261,6 +261,17 @@ class Journal:
         keys = self._published[1][-limit:][::-1]
         return [_operation(json.loads(self._core.get("journal", str(key)))) for key in keys]
 
+    def checkpoint_for_shutdown(self, report):
+        if os.environ.get("NITRO_NEDB_HYDRATION", "true").lower() != "true":
+            report("Hydration checkpoints are disabled. Closing the journal.")
+            return
+        if (self.path / ".edgesim-appending").exists():
+            report("An unfinished write batch will be recovered on restart.")
+            return
+        from .hydration import save_checkpoint
+        with self._writer:
+            save_checkpoint(self._core, self.checkpoint, report)
+
     def close(self):
         with self._writer:
             if self._core is not None:

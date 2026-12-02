@@ -4,6 +4,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import psutil
 import socket
 import subprocess
 import sys
@@ -66,7 +67,7 @@ def main():
                     pass
                 time.sleep(.1)
             raise RuntimeError("Timed out waiting for server state")
-        for phase in ("blocked", "recovery", "reopen"):
+        for phase in ("blocked", "recovery", "stalled", "reopen"):
             p = subprocess.Popen([sys.executable, "-m", "demo.server", "--journal", str(root),
                                   "--tick", "0.3", "--port", str(port)], env=env)
             try:
@@ -88,6 +89,28 @@ def main():
                     if phase == "recovery":
                         p.kill()
                         p.wait(timeout=15)
+                    elif phase == "stalled":
+                        # Freeze the actual native worker while the HTTP supervisor remains live.
+                        worker = next(child for child in psutil.Process(p.pid).children()
+                                      if "spawn_main" in " ".join(child.cmdline()))
+                        worker.suspend()
+                        try:
+                            assert api("shutdown", {})["stopping"]
+                            stages = set()
+                            until = time.monotonic() + 25
+                            while p.poll() is None and time.monotonic() < until:
+                                try:
+                                    state = api("startup")
+                                    stages.update((state["stage"], state["checkpoint"]))
+                                except OSError:
+                                    pass
+                                time.sleep(.05)
+                            assert p.wait(timeout=2) == 0
+                            assert any("preserving the journal" in s for s in stages), stages
+                            assert any(s.startswith(("Checkpoint saved", "Checkpoint already current")) for s in stages), stages
+                        finally:
+                            if worker.is_running():
+                                worker.resume()
                     else:
                         assert api("shutdown", {})["stopping"]
                         assert p.wait(timeout=20) == 0

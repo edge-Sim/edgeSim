@@ -15,7 +15,8 @@ from uuid import uuid4
 from . import console, temporal, readings
 from .journal import Journal
 from .incident import Incident
-from .reset import prepare_directory, reset_demo
+from .reset import prepare_directory, reset_demo, RESET_MARKER
+from .runtime_worker import Worker
 from .review import Review
 from .simulation import Simulation
 from .store import Store
@@ -30,12 +31,17 @@ class Runtime:
         self.path = Path(path).resolve()
         self.tick = tick
         self.store = store
+        self.report = report
         self.lock = threading.RLock()
         report("Opening PostgreSQL and preparing indexes")
         self.store.init_schema()
         self.store.seed()
         prepare_directory(self.path)
-        self.journal = Journal(self.path, self.store, report, stop)
+        if (self.path / RESET_MARKER).exists():
+            report("Resuming the interrupted demo reset")
+            self.journal = reset_demo(self.store, self.path)
+        else:
+            self.journal = Journal(self.path, self.store, report, stop)
         if stop.is_set():
             self.journal.close()
             raise InterruptedError("Stopped before starting fleet")
@@ -78,6 +84,20 @@ class Runtime:
         self.writer.join()
         self.journal.close()
 
+    def progress(self):
+        return self.comparison.progress
+
+    def finish(self):
+        self.shutdown.set()
+        self.sim.stopping.set()
+        self.store.cancel_waits()
+        with self.lock:
+            self.comparison.close()
+            self.sim.stop()
+            self.writer.join()
+            self.journal.checkpoint_for_shutdown(self.report)
+            self.journal.close()
+
     def status(self):
         with self.lock:
             return {"run_id": self.run_id, **console.live(self.store), **self.sim.status(), "head": self.journal.head,
@@ -85,6 +105,10 @@ class Runtime:
                     "verification": self.last_verify, "writer_error": self.writer_error}
 
     def action(self, op, body):
+        if op == "history":
+            seq = body["seq"]
+            snapshot, stamp = self.comparison.rewind(seq)
+            return {**console.historical(snapshot), "seq":seq, "transaction_time":stamp}
         if op == "temporal":
             result = self.comparison.compare(body["at"])
             return {**result, "believed": console.historical(result["believed"]),
@@ -114,12 +138,6 @@ class Runtime:
                 diffs = result["divergences"]
                 self.last_verify["count"] = None if diffs is None else len(diffs)
                 return result
-            if op == "history":
-                seq = int(body["seq"])
-                state = temporal.as_of(self.journal, seq)
-                ops = self.journal.ops(as_of=seq)
-                return {**console.historical(state), "seq": seq,
-                        "transaction_time": ops[-1]["transaction_time"] if ops else None}
             if op == "trace":
                 return temporal.trace(self.journal, body["record_id"], body.get("table"))
             if op == "reset" and body.get("confirm") == "RESET":
@@ -145,8 +163,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if self.server.stop_requested.is_set() and path.startswith("/api/") and path != "/api/startup":
+            self.json(503, {"error":self.server.stage})
+            return
         if path == "/api/temporal/progress" and self.server.runtime is not None:
-            self.json(200, self.server.runtime.comparison.progress)
+            self.json(200, self.server.runtime.progress())
             return
         if path == "/api/incident":
             self.json(200, self.server.incident.status())
@@ -156,7 +177,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/startup":
             self.json(200, {"stage": self.server.stage, "error": self.server.startup_error,
-                            "ready": self.server.runtime is not None,
+                            "ready": self.server.runtime is not None, "stopping":self.server.stop_requested.is_set(),
+                            "checkpoint":self.server.checkpoint_status,
                             "elapsed": round(time.monotonic() - self.server.started)})
             return
         if path == "/api/state":
@@ -195,6 +217,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/shutdown":
                 self.server.stop_requested.set()
                 self.json(202, {"stopping": True})
+            elif self.server.stop_requested.is_set():
+                self.json(503, {"error":self.server.stage})
             elif self.path.startswith("/api/incident/"):
                 self.json(200, self.server.incident.action(self.path[14:], body.get("case_id")))
             elif self.path == "/api/review":
@@ -223,10 +247,11 @@ def main(managed_database=False):
         server.allowed_hosts = {f"{h}:{server.server_port}" for h in ("localhost", "127.0.0.1")}
         server.stop_requested = stop
         server.started = time.monotonic()
+        server.checkpoint_status = ""
         server.stage = "Starting EdgeSim"
         server.startup_error = None
         server.runtime = None
-        server.store = None
+        worker = Worker()
         server.review = Review()
         resources.callback(server.review.close)
         server.incident = Incident(stop)
@@ -234,7 +259,10 @@ def main(managed_database=False):
 
         def report(message):
             server.stage = message
-            print(f"[startup +{time.monotonic()-server.started:.1f}s] {message}", file=sys.stderr, flush=True)
+            if stop.is_set() and ("checkpoint" in message.lower() or "restart recovery" in message):
+                server.checkpoint_status = message
+            phase = "shutdown" if stop.is_set() else "startup"
+            print(f"[{phase} +{time.monotonic()-server.started:.1f}s] {message}", file=sys.stderr, flush=True)
 
         def boot():
             try:
@@ -244,8 +272,7 @@ def main(managed_database=False):
                     os.environ["DEMO_DATABASE_URL"] = resources.enter_context(local_database(".edgesim"))
                 if stop.is_set():
                     return
-                server.store = Store(stop=stop)
-                server.runtime = Runtime(args.journal, args.tick, report, stop, server.store)
+                server.runtime = worker.manager.open_runtime(args.journal, args.tick, Store().dsn)
                 report("Console ready")
             except (Exception, SystemExit) as exc:
                 if stop.is_set():
@@ -261,6 +288,9 @@ def main(managed_database=False):
             next_update = time.monotonic() + 5
             while not server.stop_requested.is_set():
                 server.handle_request()
+                worker.report_stages(report)
+                if server.runtime is not None:
+                    server.stage = "Console ready"
                 if server.runtime is None and not server.startup_error and time.monotonic() >= next_update:
                     print(f"[startup +{time.monotonic()-server.started:.0f}s] {server.stage}", file=sys.stderr, flush=True)
                     next_update = time.monotonic() + 5
@@ -270,25 +300,27 @@ def main(managed_database=False):
             stop.set()
             server.review.request_close()
             print("EdgeSim is stopping. Finishing the current database operation.", file=sys.stderr, flush=True)
-            if server.store is not None:
-                server.store.cancel_waits()
-            while bootstrap.is_alive():
-                bootstrap.join(3)
-                if bootstrap.is_alive():
-                    if server.store is not None:
-                        server.store.cancel_waits()
-                    print(f"Closing · {server.stage}", file=sys.stderr, flush=True)
-            if server.runtime is not None:
-                runtime = server.runtime
-                runtime.shutdown.set()
-                runtime.sim.stopping.set()
-                while not runtime.lock.acquire(timeout=2):
-                    print("Closing · waiting for the active console request", file=sys.stderr, flush=True)
-                    runtime.store.cancel_waits()
+            def close_stores():
                 try:
-                    runtime.stop()
+                    worker.close(server.runtime, args.journal, report)
+                    bootstrap.join()
+                    report("Closing local database services")
+                    resources.close()
                 finally:
-                    runtime.lock.release()
+                    finished.set()
+
+            finished = threading.Event()
+            server.stage = "Stopping fleet writes and finishing the active request"
+            closer = threading.Thread(target=close_stores, name="shutdown-coordinator")
+            closer.start()
+            while not finished.is_set():
+                server.handle_request()
+            closer.join()
+            # Serve the final receipt long enough for the shutdown screen to read it.
+            server.stage = "Local services closed"
+            until = time.monotonic() + .65
+            while time.monotonic() < until:
+                server.handle_request()
     print("EdgeSim stopped.", file=sys.stderr, flush=True)
 
 

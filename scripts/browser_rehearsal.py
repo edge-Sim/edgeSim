@@ -57,7 +57,11 @@ def rehearse(page, url):
                 assert "60 seconds before" in dialog.locator(".iv-explanation").first.inner_text()
                 assert dialog.locator("#toast").is_visible()
         elif number == 9:
-            dialog.locator(".iv-split").wait_for()
+            dialog.get_by_label("Exact journal sequence").fill("12")
+            dialog.get_by_role("button", name="View fleet at sequence").click()
+            page.get_by_role("heading", name="Fleet & incidents at #12", exact=True).wait_for()
+            page.locator("#live").click()
+            continue
         elif number == 10:
             dialog.locator(".iv-chain").wait_for()
             assert dialog.locator(".iv-chain li").count() >= 6
