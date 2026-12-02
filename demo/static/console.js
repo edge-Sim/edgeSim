@@ -26,7 +26,13 @@
       onLive() {historical = null; render();}
     });
   }
-  const ctx = {api, refresh, openView, notify};
+  let stopping = false;
+  async function stopServer() {
+    await api("shutdown", {});
+    stopping = true;
+    byId("mode").textContent = "Shutdown requested";
+  }
+  const ctx = {api, refresh, openView, notify, stopServer};
   function render() {
     const error = state.writer_error || state.error;
     const display = historical || state;
@@ -48,12 +54,30 @@
   async function refresh() {
     const id = ++refreshId;
     const data = await api("state");
-    if (id === refreshId) {state = data; render();}
+    if (!stopping && id === refreshId) {state = data; render();}
   }
   async function poll() {
-    try {await refresh();} catch (e) {byId("mode").textContent = "Connection interrupted"; notify(e.message);}
+    if (stopping) return;
+    try {
+      if (!state) {
+        const boot = await api("startup");
+        if (stopping) return;
+        byId("boot-title").textContent = boot.error || boot.stage;
+        byId("boot-time").textContent = boot.elapsed + " s";
+        byId("mode").textContent = boot.error ? "Startup stopped" : "Starting";
+        byId("boot-panel").classList.toggle("failed", Boolean(boot.error));
+        if (!boot.ready) {setTimeout(poll, 600); return;}
+      }
+      await refresh();
+      byId("boot-panel").hidden = true;
+      document.body.classList.remove("booting");
+    } catch (e) {if (stopping) return; byId("mode").textContent = "Connection interrupted"; notify(e.message);}
     setTimeout(poll, 1200);
   }
+  byId("boot-stop").onclick = async () => {
+    try {await stopServer(); byId("boot-title").textContent = "Shutdown requested"; byId("boot-progress").hidden = true;}
+    catch (e) {notify(e.message);}
+  };
   byId("verify").onclick = () => openView("verify");
   byId("live").onclick = () => {historical = null; render();};
   byId("pause").onclick = async () => {

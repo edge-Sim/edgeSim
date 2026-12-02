@@ -17,6 +17,12 @@ Open **http://127.0.0.1:8787**. The launcher creates a private local PostgreSQL 
 
 If you already have PostgreSQL, create an empty database named `edgesim`, install `requirements.txt`, set `DEMO_DATABASE_URL` to its connection string and run `python -m demo.server`. Use a dedicated database and the same journal directory across restarts. Use `--tick 2`, `--port 8787`, or `--journal PATH` to override defaults. NEDB 30.10.90 uses its default loose-object format. One server process owns the journal.
 
+The console opens while the stores are starting. The page and terminal show the current stage and elapsed time. EdgeSim defaults `NITRO_NEDB_HYDRATION` to `true`. On the first start with an existing journal, NEDB builds `.edgesim/journal/checkpoints/native-live-v1.bin`. Later starts load that checkpoint and the console reads its latest 100 journal entries. Full verification still checks the entire history.
+
+Press **Ctrl+C** or **Ctrl+Z** in the foreground terminal to stop. Windows console sessions also accept **Ctrl+Break**. The terminal prints **EdgeSim stopped** after cleanup. From the browser, use **Stop server** on the startup screen or **Control deck → Harness → Stop server** when live. From a second terminal in the same environment, run `python -m demo.stop` (add `--port PORT` for a custom port).
+
+EdgeSim flushes each native batch before acknowledging it in PostgreSQL. Its embedded writer disables the independent periodic flush timer. Keep the default exclusive, unencrypted loose-object store for this demo's recovery path. `NEDB_PORTAL_READS` serves sealed v3 segments and has no effect on this store. The `NEDBD_*` settings configure a separate daemon.
+
 ## Present the demo
 
 Follow the **Walkthrough** button from the top of the console, or use **Control deck** to drive each step manually. Click a topology node for live data, a device for its controls and recent samples, or a journal record for its causal trace. The amber journal and blue application paths show which system supplies the evidence.
@@ -47,6 +53,8 @@ python -m unittest discover -s tests -v
 
 The suite uses real PostgreSQL and native NEDB for restart recovery, reconciliation, temporal replay, deliberate journal corruption, and three consecutive reset-to-reveal rehearsals. Database tests report a skip when the test DSN is absent.
 
-For the browser rehearsal on Linux or macOS, install the optional local launcher and Playwright, install its Chromium browser, then run `python scripts/browser_rehearsal.py`. It creates its own disposable stores and tests the full guided walkthrough, mobile layout and UI reset. Set `CHROMIUM_PATH` to use an existing Chromium executable.
+For the browser rehearsal, install the optional local launcher and Playwright, install its Chromium browser, then run `python scripts/browser_rehearsal.py`. It creates its own disposable stores and tests the full guided walkthrough, mobile layout and UI reset. Set `CHROMIUM_PATH` to use an existing Chromium executable.
+
+Run `python -m scripts.shutdown_rehearsal` to exercise a blocked MANIFEST replacement, orderly shutdown, abrupt exit, and verified recovery on disposable stores. To rehearse keyboard input, install `pexpect` on Unix or `pywinpty` on Windows, then run `python -m scripts.terminal_rehearsal`.
 
 Licensed under [BUSL-1.1](LICENSE) with the Interchained NEDB additional use grant and change date.

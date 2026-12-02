@@ -1,5 +1,7 @@
 """One outbox drainer and one embedded NEDB 30.10.90 writer."""
 import json
+import os
+import time
 from collections import deque
 from datetime import datetime, timezone
 from importlib.machinery import EXTENSION_SUFFIXES
@@ -27,20 +29,76 @@ def _operation(node):
 
 
 class Journal:
-    def __init__(self, path):
+    def __init__(self, path, store=None, report=None, stop=None):
         if version("nedb-engine") != "30.10.90" or not any(
             str(getattr(_native, "__file__", "")).endswith(s) for s in EXTENSION_SUFFIXES
         ):
             raise RuntimeError("The demo requires the native nedb-engine 30.10.90 wheel")
         self.path = Path(path)
         self._writer = RLock()
-        recover(self.path)
+        self._resume_store = store
+        if (os.getenv("NEDB_DAG_V3", "").strip().lower() in {"1", "true", "yes", "on"}
+                or os.getenv("NEDB_SHARED_OPEN", "").strip() == "1" or os.getenv("NEDB_TMK", "").strip()):
+            raise RuntimeError("EdgeSim recovery requires an exclusive, unencrypted loose-object journal. "
+                               "Unset NEDB_DAG_V3, NEDB_SHARED_OPEN and NEDB_TMK for this demo.")
+        recover(self.path, report, stop)
+        self.checkpoint = self.path / "checkpoints" / "native-live-v1.bin"
+        hydration = os.environ.setdefault("NITRO_NEDB_HYDRATION", "true").strip().lower() == "true"
+        if report:
+            message = "Opening native NEDB store"
+            if hydration:
+                message = ("Opening NEDB with its saved hydration checkpoint" if self.checkpoint.is_file()
+                           else "Opening NEDB and building its first hydration checkpoint")
+            report(message)
+        # EdgeSim owns the durability boundary: every batch explicitly flushes
+        # before PG acknowledgement. A second ticker can rename MANIFEST while
+        # Python is reading it, which Windows file-sharing rules can reject.
+        os.environ["NEDB_FLUSH_MS"] = "off"
+        if (stop is not None and hydration and not self.checkpoint.is_file()
+                and (self.path / "MANIFEST").is_file()):
+            from .hydration import first_checkpoint
+            first_checkpoint(self.path, stop)
+            if not self.checkpoint.is_file():
+                raise RuntimeError(f"Native checkpoint was not written to {self.checkpoint}. Check directory access.")
+        if stop is not None and stop.is_set():
+            raise InterruptedError("Stopped before opening the journal")
         self._core = _native.NedbCore.open(str(self.path))
         self._references = {}
         self._last_hash = None
         self._seq = 0
         self._tail_ids = deque(maxlen=100)
-        for op in self.ops():
+        if store is None:
+            for op in self.ops():
+                self._remember(op)
+        else:
+            self._restore_tail(report)
+
+    def _restore_tail(self, report):
+        tip = self._core.tip_collection("journal")
+        if not tip:
+            if self._core.seq() > 1:
+                raise RuntimeError("NEDB journal tip is unavailable. Preserve the store for recovery.")
+            self._resume_store = None
+            return
+        op = _operation(json.loads(tip))
+        if op["seq"] + 1 != self._core.seq():
+            raise RuntimeError("NEDB journal tip and manifest sequence disagree")
+        if report:
+            report(f"Loading the latest {min(op['seq'], self._tail_ids.maxlen)} operations at sequence {op['seq']:,}")
+        tail = [op]
+        while op["previous_hash"] and len(tail) < self._tail_ids.maxlen:
+            address = op["previous_hash"]
+            if len(address) != 64 or any(c not in "0123456789abcdef" for c in address):
+                raise RuntimeError("Invalid previous hash in NEDB journal tail")
+            raw = (self.path / "objects" / address[:2] / address[2:]).read_bytes()
+            if digest(raw) != address:
+                raise RuntimeError("NEDB journal tail failed content verification")
+            node = json.loads(raw)
+            if node["seq"] != op["seq"] - 1 or node["coll"] != "journal":
+                raise RuntimeError("NEDB journal tail sequence mismatch")
+            op = _operation({**node["data"], "_seq":node["seq"], "_hash":address})
+            tail.append(op)
+        for op in reversed(tail):
             self._remember(op)
 
     def _remember(self, op):
@@ -76,6 +134,16 @@ class Journal:
             refs.append(evidence["reading_id"])
         # The raw application reference remains in entry.caused_by, including
         # external roots such as fleet_seed. Native TRACE takes object hashes.
+        missing = {r for r in refs if isinstance(r, str) and r not in self._references}
+        if self._resume_store and missing:
+            for item in self._resume_store.reference_keys(sorted(missing), entry["id"]):
+                stored = self._core.get("journal", str(item["id"]))
+                if not stored:
+                    raise RuntimeError("Outbox references a missing journal operation")
+                ancestor = _operation(json.loads(stored))
+                if ancestor["id"] != item["id"] or ancestor["record_id"] != item["record_id"]:
+                    raise RuntimeError("Journal causal reference does not match its outbox identifier")
+                self._references[ancestor["record_id"]] = ancestor["hash"]
         cause_hashes = list(dict.fromkeys(self._references[r] for r in refs
                                            if isinstance(r, str) and r in self._references))
         doc = {"entry": entry, "caused_by": cause_hashes, "previous_hash": self._last_hash,
@@ -102,21 +170,31 @@ class Journal:
                       "last_hash": self._last_hash, "ids": [str(row["id"]) for row in rows]}
             atomic_write(marker, canonical_json(intent).encode())
             marks = [(r["id"], self._append(r)) for r in rows]
-            self._core.flush()
-            # The binding's flush() logs I/O errors rather than raising them.
-            # Confirm disk metadata reached the sealed boundary before PG ack.
-            saved = json.loads(manifest_path.read_bytes())
-            if saved["seq"] != self._core.seq() or saved["head"] != self._core.head():
-                raise RuntimeError("NEDB manifest failed to reach the shadow batch boundary")
+            self._flush_boundary(manifest_path)
             for outbox_id, _ in marks:
                 key = str(outbox_id)
                 expected = json.loads(self._core.get("journal", key))["_hash"]
                 if index_path(self.path, "journal", key).read_text() != expected:
                     raise RuntimeError(f"NEDB failed to persist index for outbox {key}")
             marker.unlink()
-            for outbox_id, seq in marks:
-                store.mark_shadowed(outbox_id, seq)
+            store.mark_shadowed_batch(marks)
             return len(marks)
+
+    def _flush_boundary(self, manifest_path):
+        # The binding logs flush failures. Only an exact on-disk match allows
+        # the caller to acknowledge the batch. Retrying never re-appends it.
+        for delay in (0, .05, .15, .4, 1):
+            if delay:
+                time.sleep(delay)
+            self._core.flush()
+            try:
+                saved = json.loads(manifest_path.read_bytes())
+            except (PermissionError, FileNotFoundError):
+                continue
+            if saved["seq"] == self._core.seq() and saved["head"] == self._core.head():
+                return
+        raise RuntimeError(f"Journal paused: could not persist the batch in {manifest_path}. "
+                           "Pending writes are retained. Stop EdgeSim and check directory access before restarting.")
 
     def ops(self, as_of=None, valid_at=None):
         query = "FROM journal"

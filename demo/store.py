@@ -4,6 +4,8 @@ import os
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
+from weakref import WeakSet
 
 import psycopg
 from psycopg import sql
@@ -44,12 +46,35 @@ def table_name(table):
 
 
 class Store:
-    def __init__(self, dsn=None):
+    def __init__(self, dsn=None, stop=None):
+        self.stop = stop
+        self._active = WeakSet()
+        self._active_lock = Lock()
         self.dsn = dsn or os.getenv("DEMO_DATABASE_URL") or os.getenv("DATABASE_URL") or "dbname=nedb_demo"
 
     def connect(self):
         # PostgreSQL recognizes GMT even when the named timezone files are absent.
-        return psycopg.connect(self.dsn, row_factory=dict_row, options="-c timezone=GMT")
+        if self.stop is None:
+            return psycopg.connect(self.dsn, row_factory=dict_row, options="-c timezone=GMT")
+        if self.stop.is_set():
+            raise InterruptedError("EdgeSim is stopping")
+        conn = psycopg.connect(self.dsn, row_factory=dict_row, options="-c timezone=GMT", connect_timeout=5)
+        with self._active_lock:
+            if self.stop.is_set():
+                conn.close()
+                raise InterruptedError("EdgeSim is stopping")
+            self._active.add(conn)
+        return conn
+
+    def cancel_waits(self):
+        with self._active_lock:
+            connections = list(self._active)
+        for conn in connections:
+            if not conn.closed:
+                try:
+                    conn.cancel_safe(timeout=2)
+                except psycopg.Error:
+                    pass
 
     def init_schema(self):
         with self.connect() as conn:
@@ -147,20 +172,33 @@ class Store:
                 return self.snapshot(conn=txn)
         return {table: {row["id"]: row for row in self.rows(table, conn)} for table in TABLES}
 
+    def reference_keys(self, record_ids, before):
+        # Postgres locates candidate IDs; the sealed NEDB op supplies the hash.
+        with self.connect() as conn:
+            return conn.execute(
+                """SELECT DISTINCT ON (record_id) record_id, id FROM shadow_outbox
+                   WHERE record_id = ANY(%s) AND id < %s
+                     AND (table_name <> 'devices' OR event_kind IN ('device_registered','config_change'))
+                   ORDER BY record_id, id DESC""", (record_ids, before)
+            ).fetchall()
+
     def pending(self, limit=100):
         with self.connect() as conn:
             return canonical(conn.execute(
                 "SELECT * FROM shadow_outbox WHERE shadowed_seq IS NULL ORDER BY id LIMIT %s", (limit,)
             ).fetchall())
 
-    def mark_shadowed(self, outbox_id, seq):
+    def mark_shadowed_batch(self, marks):
+        ids, seqs = zip(*marks)
         with self.connect() as conn:
-            marked = conn.execute(
-                """UPDATE shadow_outbox SET shadowed_seq=%s WHERE id=%s
-                   AND (shadowed_seq IS NULL OR shadowed_seq=%s) RETURNING id""", (seq, outbox_id, seq)
-            ).fetchone()
-            if marked is None:
-                raise ValueError(f"outbox {outbox_id} missing or marked at another sequence")
+            updated = conn.execute(
+                """UPDATE shadow_outbox AS o SET shadowed_seq = m.seq
+                   FROM unnest(%s::bigint[], %s::bigint[]) AS m(id, seq)
+                   WHERE o.id = m.id AND (o.shadowed_seq IS NULL OR o.shadowed_seq = m.seq)""",
+                (list(ids), list(seqs)),
+            ).rowcount
+            if updated != len(marks):
+                raise RuntimeError("Outbox batch missing a row or marked at a different sequence")
 
     def backlog(self):
         with self.connect() as conn:

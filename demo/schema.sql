@@ -56,3 +56,4 @@ CREATE TABLE IF NOT EXISTS shadow_outbox (
     shadowed_seq bigint UNIQUE
 );
 CREATE INDEX IF NOT EXISTS shadow_pending ON shadow_outbox(id) WHERE shadowed_seq IS NULL;
+CREATE INDEX IF NOT EXISTS shadow_record_history ON shadow_outbox(record_id, id DESC);

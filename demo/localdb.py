@@ -9,6 +9,8 @@ import subprocess
 import psycopg
 from psycopg.conninfo import make_conninfo
 
+from .terminal import isolated_process
+
 
 @contextmanager
 def local_database(root):
@@ -23,7 +25,7 @@ def local_database(root):
     binaries = Path(pgserver.__file__).parent / "pginstall" / "bin"
     def command(name, *args, **options):
         executable = binaries / (name + (".exe" if os.name == "nt" else ""))
-        return subprocess.run([str(executable), *map(str,args)], **options)
+        return subprocess.run([str(executable), *map(str,args)], **isolated_process(), **options)
 
     if not (cluster / "PG_VERSION").exists():
         if not password_file.exists():

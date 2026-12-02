@@ -1,10 +1,12 @@
 """Run python -m demo.server to serve a local EdgeSim instance."""
 import argparse
+from contextlib import ExitStack
 import json
 import mimetypes
 import os
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -15,21 +17,27 @@ from .journal import Journal
 from .reset import prepare_directory, reset_demo
 from .simulation import Simulation
 from .store import Store
+from .terminal import stop_keys
 from .verify import tamper, verify
 
 STATIC = Path(__file__).with_name("static")
 
 
 class Runtime:
-    def __init__(self, path, tick):
+    def __init__(self, path, tick, report, stop, store):
         self.path = Path(path).resolve()
         self.tick = tick
-        self.store = Store()
+        self.store = store
         self.lock = threading.RLock()
+        report("Opening PostgreSQL and preparing indexes")
         self.store.init_schema()
         self.store.seed()
         prepare_directory(self.path)
-        self.journal = Journal(self.path)
+        self.journal = Journal(self.path, self.store, report, stop)
+        if stop.is_set():
+            self.journal.close()
+            raise InterruptedError("Stopped before starting fleet")
+        report("Starting fleet and shadow writer")
         self.start()
 
     def start(self):
@@ -39,8 +47,8 @@ class Runtime:
         self.sim = Simulation(self.store, tick_seconds=self.tick)
         self.shutdown = threading.Event()
         self.writer = threading.Thread(target=self.drain, name="shadow-writer", daemon=True)
-        self.writer.start()
         self.sim.start()
+        self.writer.start()
 
     def drain(self):
         while not self.shutdown.is_set():
@@ -48,15 +56,21 @@ class Runtime:
                 count = self.journal.drain(self.store)
                 self.writer_error = None
             except Exception as exc:
+                if self.store.stop.is_set():
+                    return
                 self.writer_error = str(exc)
+                if (self.path / ".edgesim-appending").exists():
+                    self.sim.stop()
+                    print(f"EdgeSim shadow writer paused: {exc}", file=sys.stderr, flush=True)
+                    return
                 self.shutdown.wait(1)
                 continue
             if not count:
                 self.shutdown.wait(.2)
 
     def stop(self):
-        self.sim.stop()
         self.shutdown.set()
+        self.sim.stop()
         self.writer.join()
         self.journal.close()
 
@@ -68,9 +82,13 @@ class Runtime:
 
     def action(self, op, body):
         with self.lock:
+            if self.store.stop.is_set():
+                raise RuntimeError("EdgeSim is stopping")
             if op == "pause":
                 self.sim.stop()
                 return self.sim.status()
+            if op in {"control", "resume", "tamper"} and self.writer_error:
+                raise RuntimeError(self.writer_error)
             if op == "resume":
                 self.sim.start()
                 return self.sim.status()
@@ -120,9 +138,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path == "/api/startup":
+            self.json(200, {"stage": self.server.stage, "error": self.server.startup_error,
+                            "ready": self.server.runtime is not None,
+                            "elapsed": round(time.monotonic() - self.server.started)})
+            return
         if path == "/api/state":
             try:
-                self.json(200, self.server.runtime.status())
+                runtime = self.server.runtime
+                if runtime is None:
+                    self.json(503, {"error":self.server.startup_error or self.server.stage})
+                else:
+                    self.json(200, runtime.status())
             except Exception as exc:
                 self.json(503, {"error": str(exc)})
             return
@@ -149,7 +176,13 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict):
                 raise ValueError("Expected a JSON object")
-            self.json(200, self.server.runtime.action(self.path[5:], body))
+            if self.path == "/api/shutdown":
+                self.server.stop_requested.set()
+                self.json(202, {"stopping": True})
+            elif self.server.runtime is None:
+                self.json(503, {"error": self.server.startup_error or self.server.stage})
+            else:
+                self.json(200, self.server.runtime.action(self.path[5:], body))
         except (TypeError, ValueError, KeyError, RuntimeError) as exc:
             self.json(400, {"error": str(exc)})
         except Exception as exc:
@@ -157,22 +190,79 @@ class Handler(BaseHTTPRequestHandler):
             self.json(500, {"error": str(exc)})
 
 
-def main():
+def main(managed_database=False):
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--tick", type=float, default=2)
     parser.add_argument("--journal", default=os.getenv("EDGESIM_JOURNAL", ".edgesim/journal"))
     args = parser.parse_args()
-    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+    stop = threading.Event()
+    with stop_keys(stop), ExitStack() as resources, ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         server.allowed_hosts = {f"{h}:{server.server_port}" for h in ("localhost", "127.0.0.1")}
-        server.runtime = Runtime(args.journal, args.tick)
+        server.stop_requested = stop
+        server.started = time.monotonic()
+        server.stage = "Starting EdgeSim"
+        server.startup_error = None
+        server.runtime = None
+        server.store = None
+
+        def report(message):
+            server.stage = message
+            print(f"[startup +{time.monotonic()-server.started:.1f}s] {message}", file=sys.stderr, flush=True)
+
+        def boot():
+            try:
+                if managed_database and not (os.getenv("DEMO_DATABASE_URL") or os.getenv("DATABASE_URL")):
+                    from .localdb import local_database
+                    report("Starting local PostgreSQL")
+                    os.environ["DEMO_DATABASE_URL"] = resources.enter_context(local_database(".edgesim"))
+                if stop.is_set():
+                    return
+                server.store = Store(stop=stop)
+                server.runtime = Runtime(args.journal, args.tick, report, stop, server.store)
+                report("Console ready")
+            except (Exception, SystemExit) as exc:
+                if stop.is_set():
+                    return
+                server.startup_error = f"{type(exc).__name__}: {exc}"
+                report("Startup stopped: " + server.startup_error)
+
+        bootstrap = threading.Thread(target=boot, name="store-startup")
+        bootstrap.start()
         print(f"EdgeSim http://127.0.0.1:{server.server_port}", file=sys.stderr, flush=True)
         try:
-            server.serve_forever()
+            server.timeout = .2
+            next_update = time.monotonic() + 5
+            while not server.stop_requested.is_set():
+                server.handle_request()
+                if server.runtime is None and not server.startup_error and time.monotonic() >= next_update:
+                    print(f"[startup +{time.monotonic()-server.started:.0f}s] {server.stage}", file=sys.stderr, flush=True)
+                    next_update = time.monotonic() + 5
         except KeyboardInterrupt:
             pass
         finally:
-            server.runtime.stop()
+            stop.set()
+            print("EdgeSim is stopping. Finishing the current database operation.", file=sys.stderr, flush=True)
+            if server.store is not None:
+                server.store.cancel_waits()
+            while bootstrap.is_alive():
+                bootstrap.join(3)
+                if bootstrap.is_alive():
+                    if server.store is not None:
+                        server.store.cancel_waits()
+                    print(f"Closing · {server.stage}", file=sys.stderr, flush=True)
+            if server.runtime is not None:
+                runtime = server.runtime
+                runtime.shutdown.set()
+                runtime.sim.stopping.set()
+                while not runtime.lock.acquire(timeout=2):
+                    print("Closing · waiting for the active console request", file=sys.stderr, flush=True)
+                    runtime.store.cancel_waits()
+                try:
+                    runtime.stop()
+                finally:
+                    runtime.lock.release()
+    print("EdgeSim stopped.", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":

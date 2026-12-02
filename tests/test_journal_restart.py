@@ -30,7 +30,7 @@ if sys.argv[3] == 'before-flush':
         os._exit(77)
     j._append = halt
 else:
-    s.mark_shadowed = lambda *args: os._exit(77)
+    s.mark_shadowed_batch = lambda *args: os._exit(77)
 j.drain(s)
 """
         admin_dsn = os.environ["EDGESIM_TEST_DSN"]

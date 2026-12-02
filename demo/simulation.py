@@ -66,6 +66,8 @@ class Simulation:
                 self.tick()
                 self.stopping.wait(self.tick_seconds)
         except Exception as exc:
+            if self.stopping.is_set() or (self.store.stop is not None and self.store.stop.is_set()):
+                return
             with self.lock:
                 self.last_error = f"{type(exc).__name__}: {exc}"
             raise

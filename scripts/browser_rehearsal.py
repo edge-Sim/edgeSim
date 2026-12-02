@@ -1,7 +1,6 @@
 """Exercise all 18 presenter controls against an isolated live EdgeSim instance."""
 import os
 from pathlib import Path
-import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -96,8 +95,14 @@ def main():
                 print("PASS: 18 browser steps, 0/3/4 divergences, temporal split, mobile width and UI reset")
             finally:
                 if server.poll() is None:
-                    server.send_signal(signal.SIGINT)
-                    server.wait(timeout=30)
+                    try:
+                        subprocess.run([sys.executable, "-m", "demo.stop", "--port", "8792"],
+                                       cwd=root, env=env, check=True, timeout=8)
+                        server.wait(timeout=30)
+                    finally:
+                        if server.poll() is None:
+                            server.kill()
+                            server.wait(timeout=10)
 
 
 if __name__ == "__main__":

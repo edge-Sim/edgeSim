@@ -32,7 +32,7 @@ def index_path(root, coll, key):
     return root / "indexes" / coll / "id" / f"{shard:02x}" / key
 
 
-def recover(path):
+def recover(path, report=None, stop=None):
     marker = path / ".edgesim-appending"
     if not marker.exists():
         return
@@ -53,7 +53,13 @@ def recover(path):
         last_hash = checkpoint["last_hash"]
         tip = checkpoint["tip_hash"]
         pending = {}
-        for leaf in (path / "objects").glob("*/*"):
+        if report:
+            report("Checking interrupted append against sealed objects")
+        for count, leaf in enumerate((path / "objects").glob("*/*"), 1):
+            if stop is not None and stop.is_set():
+                raise InterruptedError("Stopped while checking the interrupted append")
+            if report and count % 1000 == 0:
+                report(f"Recovering interrupted append · {count:,} objects examined")
             address = leaf.parent.name + leaf.name
             if len(address) != 64 or not all(ch in "0123456789abcdef" for ch in address):
                 continue

@@ -129,7 +129,17 @@ window.Deck = (() => {
       reset.hidden = false;
       return "Demo reset.";
     }, "ed-tamper"));
-    harness.append(reset, confirm);
+    const stop = button("Stop server", async () => {
+      stop.disabled = true;
+      try {
+        await ctx.stopServer();
+        output.textContent = "Shutdown requested. You may close this tab.";
+      } catch (err) {
+        output.textContent = err.message;
+        stop.disabled = false;
+      }
+    });
+    harness.append(reset, confirm, stop);
     heading.append(nav);
     host.replaceChildren(heading, body, output);
     setGroup(active);
