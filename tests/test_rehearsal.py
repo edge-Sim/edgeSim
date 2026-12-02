@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import time
+from threading import Event
 import unittest
 from uuid import uuid4
 
@@ -22,7 +23,7 @@ class Rehearsal(unittest.TestCase):
         from demo.reset import reset_demo
         from demo.simulation import Simulation
         from demo.store import Store
-        from demo.temporal import as_of, believed_vs_true, trace
+        from demo.temporal import LiveComparison, as_of, believed_vs_true, trace
         from demo.verify import tamper, verify
 
         dbname = "edgesim_test_" + uuid4().hex
@@ -69,6 +70,9 @@ class Rehearsal(unittest.TestCase):
                         during = datetime.now(timezone.utc)
                         # Keep T strictly inside a native millisecond transaction-time interval.
                         time.sleep(0.005)
+                        stop = Event()
+                        reader = LiveComparison(journal, stop)
+                        self.assertEqual(reader.compare(during), believed_vs_true(journal, during))
                         sim.control("heal")
                         verified = verify(store, journal)
                         self.assertTrue(verified["chain_ok"])
@@ -92,6 +96,13 @@ class Rehearsal(unittest.TestCase):
                         self.assertEqual(counts["queued"], 0)
                         self.assertEqual(counts["generated"], remote_sealed)
                         views = believed_vs_true(journal, during)
+                        self.assertEqual(reader.compare(during), views)
+                        self.assertEqual(reader.compare(during), views)
+                        self.assertEqual(reader.compare(at(-3600)), believed_vs_true(journal, at(-3600)))
+                        stop.set()
+                        with self.assertRaises(InterruptedError):
+                            reader.compare(during)
+                        reader.close()
                         self.assertEqual(views["believed"]["alerts"], {})
                         self.assertTrue(any(a["device_id"] == "R-5" for a in views["true"]["alerts"].values()))
                         chain = trace(journal, reading["id"])

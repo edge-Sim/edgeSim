@@ -59,11 +59,27 @@ def _windows_keys(stop, cleanup):
 
 @contextmanager
 def stop_keys(stop):
+    # A second interrupt may arrive while Event.set() already holds its lock.
+    # Keep Python signal handlers lock-free, including during shutdown.
+    interrupted = False
+
+    def signal_stop(*_):
+        nonlocal interrupted
+        interrupted = True
+
+    def forward_signal():
+        while not stop.wait(.05):
+            if interrupted:
+                stop.set()
+                return
+
     with ExitStack() as cleanup:
+        cleanup.callback(stop.set)
+        threading.Thread(target=forward_signal, name="stop-signal", daemon=True).start()
         for name in ("SIGINT", "SIGBREAK", "SIGTSTP", "SIGTERM"):
             sig = getattr(signal, name, None)
             if sig is not None:
-                cleanup.callback(signal.signal, sig, signal.signal(sig, lambda *_: stop.set()))
+                cleanup.callback(signal.signal, sig, signal.signal(sig, signal_stop))
         if os.name == "nt":
             _windows_keys(stop, cleanup)
         yield

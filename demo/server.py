@@ -43,6 +43,7 @@ class Runtime:
         self.start()
 
     def start(self):
+        self.comparison = temporal.LiveComparison(self.journal, self.store.stop)
         self.run_id = uuid4().hex
         self.last_verify = None
         self.writer_error = None
@@ -72,6 +73,7 @@ class Runtime:
 
     def stop(self):
         self.shutdown.set()
+        self.comparison.close()
         self.sim.stop()
         self.writer.join()
         self.journal.close()
@@ -83,6 +85,10 @@ class Runtime:
                     "verification": self.last_verify, "writer_error": self.writer_error}
 
     def action(self, op, body):
+        if op == "temporal":
+            result = self.comparison.compare(body["at"])
+            return {**result, "believed": console.historical(result["believed"]),
+                    "true": console.historical(result["true"])}
         with self.lock:
             if self.store.stop.is_set():
                 raise RuntimeError("EdgeSim is stopping")
@@ -116,10 +122,6 @@ class Runtime:
                         "transaction_time": ops[-1]["transaction_time"] if ops else None}
             if op == "trace":
                 return temporal.trace(self.journal, body["record_id"], body.get("table"))
-            if op == "temporal":
-                result = temporal.believed_vs_true(self.journal, body["at"])
-                return {**result, "believed": console.historical(result["believed"]),
-                        "true": console.historical(result["true"])}
             if op == "reset" and body.get("confirm") == "RESET":
                 self.stop()
                 self.journal = reset_demo(self.store, self.path)
@@ -143,6 +145,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path == "/api/temporal/progress" and self.server.runtime is not None:
+            self.json(200, self.server.runtime.comparison.progress)
+            return
         if path == "/api/incident":
             self.json(200, self.server.incident.status())
             return

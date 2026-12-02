@@ -33,7 +33,9 @@ This README is written for independent evaluation. It separates:
 > timestamps, and snapshot hashes are run-specific and will differ on a fresh
 > run. The criteria and the method do not change.
 
-Open **What happened while Remote was offline?** to inspect the arrival-time and recovered source-time views of R-5. **Reconstruct this moment** holds the cutoff fixed. **Run on fresh stores** repeats the measurement on isolated stores. **Compare a live timestamp** and **Rewind the live fleet** query the presenter's journal.
+Open **What happened while Remote was offline?** to inspect the arrival-time and recovered source-time views of R-5. **Reconstruct this moment** holds the cutoff fixed. **Run on fresh stores** repeats the measurement on isolated stores. **Compare a live timestamp** and **Rewind the live fleet** query the presenter's journal. The live timestamp view captures a sealed tip, checks the native object hashes and caches the fields needed for replay in memory. Its first comparison reports loading progress. Later comparisons read newly sealed objects and reuse the existing history. A9 independently exercises the native temporal queries. **Stop server** is available inside the timestamp dialog.
+
+On Linux, a disposable journal with 40,024 sealed operations took 1.15 s for its first live timestamp comparison and 0.052 s for a repeat at the same tip. During cold replay, the browser Stop button exited the server in 0.16 s with standard input disconnected. A terminal Ctrl+C exited in 0.25 s. Sending Ctrl+C immediately after the HTTP stop request exited in 0.06 s. To repeat the interrupt test with local dependencies and the terminal rehearsal dependencies installed, run `python -m scripts.temporal_shutdown_rehearsal`. These timings describe this rehearsal machine.
 
 During **Evaluator review**, the check list, custody bar, pressure comparison and SQL comparison fill from that run’s measurements. Select a recovery checkpoint to inspect events awaiting delivery or sealing at its journal sequence. Select a chart to inspect the evidence and raw JSON for its acceptance ID. [View a measured evaluator session](docs/evaluator-session.png).
 

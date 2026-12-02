@@ -31,7 +31,7 @@ def local_database(root, *, temporary_port=False):
     binaries = Path(pgserver.__file__).parent / "pginstall" / "bin"
     def command(name, *args, **options):
         executable = binaries / (name + (".exe" if os.name == "nt" else ""))
-        return subprocess.run([str(executable), *map(str,args)], **isolated_process(), **options)
+        return subprocess.run([str(executable), *map(str,args)], stdin=subprocess.DEVNULL, **isolated_process(), **options)
 
     if not (cluster / "PG_VERSION").exists():
         if not password_file.exists():

@@ -227,7 +227,20 @@
       const token = ++request;
       const t = new Date(picker.value);
       if (!Number.isFinite(t.getTime())) return result.replaceChildren(message("Choose a valid local time.", true));
-      result.replaceChildren(message("Reading the two time axes…"));
+      const progress = message("Reading the sealed journal…");
+      result.replaceChildren(progress);
+      const start = performance.now();
+      let timer;
+      async function observe() {
+        if (!active() || token !== request || !progress.isConnected) return;
+        try {
+          const info = await ctx.api("temporal/progress");
+          progress.textContent = info.stage + " · " + info.read.toLocaleString() + " / " + info.total.toLocaleString() +
+            " operations · " + Math.floor((performance.now() - start) / 1000) + " s";
+        } catch { /* The comparison request reports errors. */ }
+        if (active() && token === request && progress.isConnected) timer = setTimeout(observe, 450);
+      }
+      timer = setTimeout(observe, 300);
       try {
         const data = await ctx.api("temporal", {at: t.toISOString()});
         if (!active() || token !== request) return false;
@@ -241,9 +254,9 @@
       } catch (err) {
         if (active() && token === request) result.replaceChildren(message(err.message, true));
         return false;
-      }
+      } finally {clearTimeout(timer);}
     }
-    body.append(group("iv-controls", label, button("Compare", compare)), result);
+    body.append(group("iv-controls", label, button("Compare", compare), button("Stop server", () => ctx.stopServer().catch(error => ctx.cue("Shutdown request failed", error.message)))), result);
     return compare();
   }
 

@@ -1,5 +1,9 @@
 """Historical projections of sealed mutations from the embedded NEDB store."""
 from datetime import datetime, timezone
+import json
+from threading import Event, Lock
+
+from .journal_recovery import digest
 
 
 TABLES = ("devices", "readings", "alerts", "operator_actions")
@@ -74,3 +78,87 @@ def believed_vs_true(journal, at, site="Remote"):
     valid.sort(key=lambda op: (_instant(op["valid_time"]), op["seq"]))
     return {"at": stamp, "seq": seq, "head": head,
             "believed": _site_state(believed, site), "true": _site_state(_state(valid), site)}
+
+
+class LiveComparison:
+    """Read one immutable native tip, retaining only fields used by temporal replay."""
+
+    def __init__(self, journal, shutdown):
+        self.journal = journal
+        self.shutdown = shutdown
+        self.closed = Event()
+        self.lock = Lock()
+        self.rows = []
+        self.address = None
+        self.progress = {"stage": "Ready", "read": 0, "total": 0}
+
+    def check(self):
+        if self.shutdown.is_set() or self.closed.is_set():
+            raise InterruptedError("Timestamp comparison stopped")
+
+    def close(self):
+        self.closed.set()
+        with self.lock:
+            self.rows.clear()
+
+    def compare(self, at):
+        instant = _instant(at)
+        with self.lock:
+            self.check()
+            head, tip = self.journal.sealed_tip()
+            self._extend(head, tip)
+            self.progress = {"stage":"Comparing arrival and source times", "read":head, "total":head}
+            # Match AS OF semantics even if the host clock stepped backwards.
+            seq = 0
+            for i, row in enumerate(self.rows, 1):
+                if i % 256 == 0:
+                    self.check()
+                if row[0] <= instant:
+                    seq = i
+            believed = {t:{} for t in TABLES}
+            valid = {t:{} for t in TABLES}
+            latest = {}
+            for i, (_, source, table, key, value) in enumerate(self.rows, 1):
+                if i % 256 == 0:
+                    self.check()
+                if i <= seq:
+                    if value is None:
+                        believed[table].pop(key, None)
+                    else:
+                        believed[table][key] = value
+                identity = (table, key)
+                if source <= instant and (identity not in latest or latest[identity] <= source):
+                    latest[identity] = source
+                    if value is None:
+                        valid[table].pop(key, None)
+                    else:
+                        valid[table][key] = value
+            self.check()
+            self.progress = {"stage":"Complete", "read":head, "total":head}
+            return {"head":head, "seq":seq, "at":instant.isoformat(timespec="microseconds").replace("+00:00","Z"),
+                    "believed":_site_state(believed, "Remote"), "true":_site_state(valid, "Remote")}
+
+    def _extend(self, head, tip):
+        new = []
+        address = tip
+        for seq in range(head, len(self.rows), -1):
+            self.check()
+            if not address or len(address) != 64 or any(c not in "0123456789abcdef" for c in address):
+                raise RuntimeError("Invalid NEDB object address during timestamp comparison")
+            if not new or len(new) % 64 == 0:
+                self.progress = {"stage":"Reading sealed NEDB operations", "read":len(self.rows)+len(new), "total":head}
+            data = (self.journal.path / "objects" / address[:2] / address[2:]).read_bytes()
+            if digest(data) != address:
+                raise RuntimeError(f"NEDB object failed content verification at #{seq}")
+            node = json.loads(data)
+            if node["seq"] != seq or node["coll"] != "journal":
+                raise RuntimeError(f"Unexpected journal operation at #{seq}")
+            doc = node["data"]
+            e = doc["entry"]
+            new.append((_instant(doc["transaction_time"]), _instant(doc["valid_from"]), e["table_name"],
+                        e["record_id"], None if e["op_kind"] == "delete" else e["after_state"]))
+            address = doc["previous_hash"]
+        if address != self.address:
+            raise RuntimeError("The published NEDB tip does not extend the cached history")
+        self.rows.extend(reversed(new))
+        self.address = tip

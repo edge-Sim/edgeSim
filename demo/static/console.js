@@ -20,7 +20,7 @@
   }
   async function openView(mode, target) {
     if (!state) return;
-    return Investigate.open(mode, {state, api, cue:Guide.cue, record:typeof target === "string" ? {id:target} : target,
+    return Investigate.open(mode, {state, api, stopServer, cue:Guide.cue, record:typeof target === "string" ? {id:target} : target,
       initialSeq:mode === "history" ? target : undefined, initialTime:mode === "temporal" ? target : undefined,
       onRewind(data) {historical = data; render(); byId("operations").scrollIntoView();},
       onLive() {historical = null; render();}
@@ -30,7 +30,29 @@
   async function stopServer() {
     await api("shutdown", {});
     stopping = true;
-    byId("mode").textContent = "Shutdown requested";
+    document.querySelectorAll("dialog[open]").forEach(dialog => dialog.close());
+    document.body.classList.add("booting");
+    byId("boot-panel").hidden = false;
+    byId("boot-stop").hidden = true;
+    byId("boot-progress").hidden = true;
+    byId("boot-title").textContent = "Shutdown accepted. Closing local stores.";
+    byId("mode").textContent = "Stopping";
+    byId("boot-time").textContent = "";
+    const started = performance.now();
+    const monitor = async () => {
+      try {
+        await fetch("/api/startup", {cache:"no-store", signal:AbortSignal.timeout(1500)}).then(r => r.json());
+      } catch (error) {
+        if (error.name !== "TimeoutError") {
+          byId("boot-title").textContent = "The console is offline.";
+          byId("mode").textContent = "Disconnected";
+          return;
+        }
+      }
+      byId("boot-time").textContent = Math.floor((performance.now() - started) / 1000) + " s";
+      setTimeout(monitor, 500);
+    };
+    setTimeout(monitor, 400);
   }
   const ctx = {api, refresh, openView, notify, stopServer};
   function render() {
@@ -81,15 +103,17 @@
         if (!boot.ready) {setTimeout(poll, 600); return;}
       }
       await refresh();
+      if (stopping) return;
       byId("boot-panel").hidden = true;
       document.body.classList.remove("booting");
     } catch (e) {if (stopping) return; byId("mode").textContent = "Connection interrupted"; notify(e.message);}
     setTimeout(poll, 1200);
   }
   byId("boot-stop").onclick = async () => {
-    try {await stopServer(); byId("boot-title").textContent = "Shutdown requested"; byId("boot-progress").hidden = true;}
+    try {await stopServer();}
     catch (e) {notify(e.message);}
   };
+  byId("stop-main").onclick = byId("boot-stop").onclick;
   byId("verify").onclick = () => openView("verify");
   byId("live").onclick = () => {historical = null; render();};
   byId("pause").onclick = async () => {

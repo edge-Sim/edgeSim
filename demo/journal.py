@@ -72,7 +72,7 @@ class Journal:
                 self._remember(op)
         else:
             self._restore_tail(report)
-        self._published = (self._seq, tuple(self._tail_ids))
+        self._published = (self._seq, tuple(self._tail_ids), self._last_hash)
 
     def _restore_tail(self, report):
         tip = self._core.tip_collection("journal")
@@ -114,6 +114,10 @@ class Journal:
     @property
     def head(self):
         return self._published[0]
+
+    def sealed_tip(self):
+        seq, _, address = self._published
+        return seq, address
 
     def sealed_outbox_id(self):
         """An ordered receipt for source events. Native puts can precede this boundary."""
@@ -182,7 +186,7 @@ class Journal:
                 expected = json.loads(self._core.get("journal", key))["_hash"]
                 if index_path(self.path, "journal", key).read_text() != expected:
                     raise RuntimeError(f"NEDB failed to persist index for outbox {key}")
-            self._published = (self._seq, tuple(self._tail_ids))
+            self._published = (self._seq, tuple(self._tail_ids), self._last_hash)
             marker.unlink()
             store.mark_shadowed_batch(marks)
             return len(marks)
