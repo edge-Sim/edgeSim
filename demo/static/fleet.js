@@ -48,6 +48,16 @@
     if (details?.open) details.close();
     ctx.openView('trace', id);
   }
+  function addNextStep(container, alert) {
+    const label = !ctx.historical && alert.state === 'acked' && Walkthrough.nextAfterAck(alert.id);
+    if (!label) return;
+    container.append(button(label, () => {
+      if (details?.open) details.close();
+      const next = document.querySelector('#walkthrough button');
+      next?.scrollIntoView({block:'center'});
+      next?.focus({preventScroll:true});
+    }));
+  }
   function fleetPane(node) {
     const groups = new Map();
     for (const d of display.fleet) {
@@ -73,7 +83,7 @@
         card.title = d.name + ' · ' + d.status + ' · ' + freshness(d);
         const line = el('span','fv-device-line');
         line.append(el('i','fv-led'),el('strong','',d.id),el('small','fv-device-status',d.status));
-        const sample = d.metrics?.[0];
+        const sample = d.metrics?.find(r => r.metric === 'vibration') || d.metrics?.[0];
         card.append(line, el('span','fv-kind',label(d.kind)), el('span','fv-value',sample ? readingText(sample) : '—'),el('span','fv-fresh',freshness(d)));
         grid.append(card);
       }
@@ -102,6 +112,7 @@
         if (!ctx.historical && row.state === 'open') controls.append(action('Acknowledge',{action:'ack',alert_id:row.id}));
         if (!ctx.historical && row.state !== 'dismissed') controls.append(action('Dismiss',{action:'dismiss',alert_id:row.id}));
         controls.append(button('Trace', () => trace(row.id)));
+        addNextStep(controls,row);
         item.append(controls);
       } else {
         meta.append(el('span','',row.actor));
@@ -189,24 +200,19 @@
     const dismiss = button('Close',() => details.close());
     head.append(name,dismiss);
     const sub = el('div','fv-dialog-meta');
-    sub.append(badge(device.status), el('span','',device.name), el('span','','Heartbeat ' + freshness(device)));
     const content = el('div','fv-dialog-content');
-    content.append(el('h3','','Latest readings'),device.metrics?.length ? metricTable(device.metrics) : el('p','fv-empty','Awaiting samples.'));
+    const latest = el('section','fv-latest');
+    const incidentList = el('section','fv-device-incidents');
+    content.append(latest);
     if (!ctx.historical) content.append(el('h3','','Device controls'),deviceControls(device));
-    const ownAlerts = display.alerts.filter(a => a.device_id === id);
-    if (ownAlerts.length) {
-      content.append(el('h3','','Device alerts'));
-      ownAlerts.forEach(a => {
-        const row = el('div','fv-device-alert');
-        row.append(badge(a.state),el('span','',a.detail),button('Trace', () => trace(a.id))); content.append(row);
-      });
-    }
+    content.append(incidentList);
     const history = el('section','fv-history');
     if (!ctx.historical) {
       history.append(el('h3','','Recent samples'),el('p','fv-empty','Loading samples…')); content.append(history);
     }
     details.replaceChildren(head,sub,content);
     if (!details.open) details.showModal();
+    updateDevice(device);
     if (ctx.historical) return;
     try {
       const {readings} = await ctx.api('readings',{device_id:id});
@@ -216,17 +222,39 @@
       if (token === historyToken) history.replaceChildren(el('p','fv-empty',err.message));
     }
   }
+  function updateDevice(device) {
+    const sub = details.querySelector('.fv-dialog-meta');
+    sub.replaceChildren(badge(device.status), el('span','',device.name), el('span','','Heartbeat ' + freshness(device)));
+    details.querySelector('.fv-latest').replaceChildren(el('h3','','Latest readings'),
+      device.metrics?.length ? metricTable(device.metrics) : el('p','fv-empty','Awaiting samples.'));
+    const list = details.querySelector('.fv-device-incidents');
+    list.replaceChildren();
+    for (const a of display.alerts.filter(a => a.device_id === device.id)) {
+      if (!list.firstChild) list.append(el('h3','','Device alerts'));
+      const row = el('div','fv-device-alert');
+      row.append(badge(a.state),el('span','',a.detail));
+      if (!ctx.historical && a.state === 'open') row.append(action('Acknowledge',{action:'ack',alert_id:a.id}));
+      row.append(button('Trace', () => trace(a.id)));
+      addNextStep(row,a);
+      list.append(row);
+    }
+  }
+
   window.FleetView = {update(next, context) {
     const modeChanged = ctx && ctx.historical !== context.historical;
     ctx = context; display = next;
     if (modeChanged && details?.open) details.close();
+    if (details?.open && selected) {
+      const device = display.fleet.find(d => d.id === selected);
+      if (device) updateDevice(device);
+    }
     const fleet = document.getElementById('fleet'), incidents = document.getElementById('incidents');
     if (fleet) {
       const key = JSON.stringify([display.fleet,ctx.historical,ctx.state.clock,ctx.state.partitions]);
       if (key !== prevFleet) { fleetPane(fleet); prevFleet = key; }
     }
     if (incidents) {
-      const key = JSON.stringify([display.alerts,display.events,ctx.historical]);
+      const key = JSON.stringify([display.alerts,display.events,ctx.historical,display.alerts.map(a => Walkthrough.nextAfterAck(a.id))]);
       if (key !== prevIncidents) { incidentPane(incidents); prevIncidents = key; }
     }
   }};

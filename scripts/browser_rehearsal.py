@@ -17,9 +17,27 @@ def rehearse(page, url):
     page.goto(url)
     page.locator(".fv-device").first.wait_for()
     assert page.locator(".fv-device").count() == 24
-    steps = page.locator("#walkthrough button")
+    steps = page.locator("#walkthrough button").first
     dialog = page.locator("#investigation")
     for number in range(1, 19):
+        if number == 2:
+            # A presenter may inspect F-3 or acknowledge in the feed instead of using the guide.
+            page.get_by_role("button", name="Inspect F-3,", exact=False).click()
+            device = page.locator(".fv-dialog")
+            device.get_by_text("480", exact=False).first.wait_for(timeout=45000)
+            device.get_by_role("button", name="Close", exact=True).click()
+            page.locator("#incidents").get_by_role("button", name="Acknowledge", exact=True).first.click()
+            page.get_by_text("Walkthrough · 3/18", exact=True).wait_for()
+            page.locator("#incidents").get_by_role("button", name="Next: Partition Remote").click()
+            assert steps.text_content() == "Partition Remote"
+            page.reload()
+            page.get_by_text("Walkthrough · 3/18", exact=True).wait_for()
+            # Also recover the existing ack in an upgraded tab with no saved step.
+            page.evaluate("sessionStorage.removeItem('edgesim.walkthrough')")
+            page.reload()
+            page.get_by_role("button", name="Continue from acknowledged F-3").click()
+            page.get_by_text("Walkthrough · 3/18", exact=True).wait_for()
+            continue
         steps.click(timeout=45000)
         if number in (6, 8, 18):
             dialog.locator(".iv-stats").wait_for()

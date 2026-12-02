@@ -8,6 +8,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from . import console, temporal, readings
 from .journal import Journal
@@ -32,6 +33,7 @@ class Runtime:
         self.start()
 
     def start(self):
+        self.run_id = uuid4().hex
         self.last_verify = None
         self.writer_error = None
         self.sim = Simulation(self.store, tick_seconds=self.tick)
@@ -60,7 +62,7 @@ class Runtime:
 
     def status(self):
         with self.lock:
-            return {**console.live(self.store), **self.sim.status(), "head": self.journal.head,
+            return {"run_id": self.run_id, **console.live(self.store), **self.sim.status(), "head": self.journal.head,
                     "tail": self.journal.tail(16), "backlog": self.store.backlog(),
                     "verification": self.last_verify, "writer_error": self.writer_error}
 

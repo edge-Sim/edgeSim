@@ -1,13 +1,13 @@
 /* Guided presenter controls. All writes require a click on the named action. */
 window.Walkthrough = (() => {
-  let ctx, host, progress, button, hint, edit;
-  let state = {}, step = 0, busy = false, previousHead = 0;
+  let ctx, host, progress, button, hint, edit, resume;
+  let state = {}, step = 0, busy = false, runId;
   let baseline, faultAlert, readingId, priorAlerts, priorRemoteAlerts, generatedAtInjection, comparisonTime;
   const control = (action, fields = {}) => ctx.api("control", {action, ...fields});
   const alerts = () => state.alerts || [];
   const remote = () => state.network?.Remote;
   const freshFault = () => alerts().find(a => a.device_id === "F-3" && a.kind === "impossible_value" &&
-    a.state === "open" && !priorAlerts?.has(a.id));
+    !priorAlerts?.has(a.id) && (!faultAlert || a.id === faultAlert));
   const freshRemote = () => alerts().find(a => a.device_id === "R-5" && a.kind === "threshold" &&
     !priorRemoteAlerts?.has(a.id));
   const dark = () => {
@@ -16,6 +16,7 @@ window.Walkthrough = (() => {
   };
 
   async function injectFault() {
+    faultAlert = undefined;
     priorAlerts = new Set(alerts().map(a => a.id));
     baseline ??= state.head;
     await control("impossible");
@@ -23,8 +24,12 @@ window.Walkthrough = (() => {
 
   const scenario = [
     {label: "Inject F-3 fault", run: injectFault},
-    {label: "Acknowledge F-3 alert", ready: freshFault, wait: "Waiting for the F-3 alert",
+    {kind: "ack", label: "Acknowledge F-3 alert", ready: freshFault, wait: "Waiting for the F-3 reading and pipeline alert",
       run: async () => {
+        if (freshFault().state === "dismissed") {
+          await injectFault();
+          return false;
+        }
         faultAlert = freshFault().id;
         await control("ack", {alert_id: faultAlert, actor: "presenter"});
       }},
@@ -77,9 +82,18 @@ window.Walkthrough = (() => {
     edit.disabled = busy;
     button.hidden = !current;
     button.disabled = busy || !ready;
-    if (current) button.textContent = current.label;
+    const fault = current?.kind === "ack" ? freshFault() : null;
+    if (current) button.textContent = fault?.state === "dismissed" ? "Inject replacement F-3 fault" : current.label;
+    resume.hidden = step !== 0 || !resumable();
+    resume.disabled = busy;
+    let wait = current?.wait;
+    if (current?.kind === "ack" && !fault) {
+      if (!state.running) wait = "Resume the simulation to deliver the F-3 reading.";
+      else if (state.killed?.includes("F-3")) wait = "Restore F-3 in the control deck.";
+      else if (state.partitions?.some(p => p === "Factory" || p === "F-3")) wait = "Heal the F-3 link in the control deck.";
+    }
     hint.textContent = error || (!current ? "Use Reset demo for a fresh run." :
-      !ready && current.wait ? current.wait : "");
+      !ready && wait ? wait : fault ? fault.detail : "");
   }
 
   async function next() {
@@ -87,8 +101,8 @@ window.Walkthrough = (() => {
     busy = true;
     render();
     try {
-      await stages[step].run();
-      step++;
+      if (await stages[step].run() !== false) step++;
+      save();
       await ctx.refresh();
     } catch (error) {
       ctx.notify(error.message || String(error));
@@ -106,6 +120,28 @@ window.Walkthrough = (() => {
     button = document.createElement("button");
     button.type = "button";
     button.addEventListener("click", next);
+    resume = document.createElement("button");
+    resume.type = "button";
+    resume.textContent = "Continue from acknowledged F-3";
+    resume.hidden = true;
+    resume.onclick = async () => {
+      const alert = resumable();
+      if (!alert || busy) return;
+      busy = true;
+      render();
+      try {
+        const ops = await ctx.api("trace", {record_id:alert.id, table:"alerts"});
+        const raised = ops.find(o => o.record_id === alert.id && o.event_kind === "alert_raised");
+        const reading = ops.find(o => o.record_id === raised?.evidence?.reading_id && o.event_kind === "reading");
+        if (!reading) throw Error("The F-3 incident is still being sealed. Try again after the outbox drains.");
+        baseline = Math.max(0, reading.seq - 1);
+        faultAlert = alert.id;
+        step = 2;
+        save();
+        await ctx.refresh();
+      } catch (e) {ctx.notify(e.message);}
+      finally {busy = false; render();}
+    };
     edit = document.createElement("select");
     edit.setAttribute("aria-label", "Viewer’s direct SQL edit");
     for (const [value, label] of [
@@ -119,20 +155,51 @@ window.Walkthrough = (() => {
     }
     hint = document.createElement("small");
     hint.setAttribute("role", "status");
-    host.replaceChildren(progress, document.createTextNode(" "), edit, button, document.createTextNode(" "), hint);
+    host.replaceChildren(progress, document.createTextNode(" "), edit, button, resume, document.createTextNode(" "), hint);
     render();
+  }
+
+  function resumable() {
+    const latest = alerts().find(a => a.device_id === "F-3" && a.kind === "impossible_value");
+    return latest?.state === "acked" && latest.ack_at >= latest.raised_at ? latest : null;
+  }
+
+  function save() {
+    try {
+      sessionStorage.setItem("edgesim.walkthrough", JSON.stringify({runId,step,baseline,faultAlert,
+        readingId,priorAlerts:[...(priorAlerts || [])],priorRemoteAlerts:[...(priorRemoteAlerts || [])],
+        generatedAtInjection,comparisonTime}));
+    } catch { /* Storage is optional on restricted browsers. */ }
   }
 
   function update(live) {
     if (!live) return;
-    if (typeof live.head === "number" && live.head < previousHead) {
-      step = 0;
-      baseline = undefined;
+    if (!state.fleet || live.run_id !== runId) {
+      runId = live.run_id;
+      let saved;
+      try { saved = JSON.parse(sessionStorage.getItem("edgesim.walkthrough")); } catch {}
+      if (!runId || saved?.runId !== runId) saved = {};
+      ({baseline,faultAlert,readingId,generatedAtInjection,comparisonTime} = saved || {});
+      step = Number.isInteger(saved?.step) && saved.step >= 0 && saved.step <= stages.length ? saved.step : 0;
+      priorAlerts = new Set(saved?.priorAlerts);
+      priorRemoteAlerts = new Set(saved?.priorRemoteAlerts);
     }
-    previousHead = live.head ?? previousHead;
     state = live;
+    // The feed and the guide both operate on the same Postgres alert.
+    if (!busy && stages[step]?.kind === "ack") {
+      const fault = freshFault();
+      if (fault && faultAlert !== fault.id) {faultAlert = fault.id; save();}
+      if (fault?.state === "acked") {
+        step++;
+        save();
+        ctx.notify("F-3 acknowledged. Next in the walkthrough: Partition Remote.");
+      }
+    }
     render();
   }
 
-  return {init, update};
+  function nextAfterAck(alertId) {
+    return alertId === faultAlert && (step === 2 || step === 13) ? "Next: Partition Remote" : null;
+  }
+  return {init, update, nextAfterAck};
 })();
