@@ -9,6 +9,17 @@ then change PostgreSQL directly — outside the application — and use
 verification and reconciliation to determine what changed, which record and
 field were affected, and what the sealed record says the value was.
 
+## Quick-Start 
+
+```sh
+export NEDB_PORTAL_READS=1
+export NITRO_NEDB_HYDRATION=true
+export NEDB_FAST_FSYNC=1
+
+python -m pip install -r requirements-local.txt
+python -m demo
+```
+
 This README is written for independent evaluation. It separates:
 
 - what the system **claims**;
