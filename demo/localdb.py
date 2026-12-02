@@ -6,6 +6,7 @@ from pathlib import Path
 import secrets
 import socket
 import subprocess
+import time
 from tempfile import TemporaryDirectory
 
 import psycopg
@@ -14,11 +15,12 @@ from psycopg.conninfo import make_conninfo
 from .terminal import isolated_process
 
 
-@dataclass(frozen=True)
+@dataclass
 class LocalInstance:
     dsn: str
     postmaster: tuple
     attached: bool
+    stopped: bool = False
 
 
 _managed_clusters = {}
@@ -37,6 +39,59 @@ def managed_instance(cluster, dsn):
     if not instance or instance.dsn != dsn or instance.postmaster != _postmaster_identity(cluster):
         raise ValueError("The running PostgreSQL instance does not match the launcher's local demo connection")
     return instance
+
+
+def stop_for_replacement(cluster, dsn, detail):
+    """Signal the validated instance once and publish independent shutdown receipts."""
+    instance = managed_instance(cluster, dsn)
+    stop_postmaster(cluster, instance.postmaster, detail)
+    instance.stopped = True
+
+
+def stop_postmaster(cluster, identity, detail, *, already_stopping=False):
+    import psutil
+    pid = int(identity[0])
+    try:
+        process = psutil.Process(pid)
+    except psutil.NoSuchProcess:
+        process = None
+    started = time.monotonic()
+    flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    if not already_stopping:
+        if process is None or _postmaster_identity(cluster) != tuple(identity):
+            raise RuntimeError("PostgreSQL instance changed before the stop request")
+        detail(f"Requesting a fast shutdown of PostgreSQL PID {pid}.")
+        result = pg_command("pg_ctl", "-D", cluster, "-m", "fast", "-W", "stop",
+                            capture_output=True, timeout=10, **flags)
+        if result.returncode:
+            raise RuntimeError("PostgreSQL rejected the stop request: " +
+                               result.stderr.decode(errors="replace").strip())
+    while True:
+        elapsed = int(time.monotonic() - started)
+        pid_file = cluster / "postmaster.pid"
+        try:
+            alive = process is not None and process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            alive = False
+        if not alive and not pid_file.exists():
+            status = pg_command("pg_ctl", "-D", cluster, "status", capture_output=True, timeout=5, **flags)
+            if status.returncode != 3:
+                raise RuntimeError(f"PostgreSQL stop could not be confirmed (pg_ctl status {status.returncode})")
+            detail(f"PostgreSQL PID {pid} exited. Data directory is offline.")
+            return
+        if pid_file.exists():
+            try:
+                current = _postmaster_identity(cluster)
+            except FileNotFoundError:
+                continue
+            if current != tuple(identity):
+                raise RuntimeError("PostgreSQL instance changed while waiting for shutdown")
+        if elapsed >= 90:
+            raise RuntimeError(f"PostgreSQL PID {pid} has not confirmed shutdown after {elapsed} s. "
+                               "The store directories were retained. Inspect .edgesim/postgres.log and restart EdgeSim.")
+        detail(f"Stop requested · PID {pid} · {elapsed} s elapsed · "
+               + ("process still running" if alive else "waiting for postmaster.pid to clear"))
+        time.sleep(.4)
 
 
 @contextmanager
@@ -63,7 +118,7 @@ def pg_command(name, *args, **options):
     binaries = Path(pgserver.__file__).parent / "pginstall" / "bin"
     executable = binaries / (name + (".exe" if os.name == "nt" else ""))
     return subprocess.run([str(executable), *map(str, args)], stdin=subprocess.DEVNULL,
-                          **isolated_process(), **options)
+                          **(isolated_process() | options))
 
 
 def available_port():
@@ -131,6 +186,7 @@ def local_database(root, *, temporary_port=False, launcher=False):
                 continue
             raise SystemExit(f"PostgreSQL startup failed on 127.0.0.1:{port}. Log: {log}\n"
                              + (details or "PostgreSQL did not append a diagnostic to the log."))
+    instance = None
     try:
         admin_dsn = make_conninfo(host="127.0.0.1",port=port,user="edgesim",password=password,dbname="postgres")
         with psycopg.connect(admin_dsn, autocommit=True) as admin:
@@ -139,10 +195,11 @@ def local_database(root, *, temporary_port=False, launcher=False):
         dsn = make_conninfo(admin_dsn, dbname="edgesim")
         if launcher or not running:
             identity = attached_identity if running else _postmaster_identity(cluster)
-            _managed_clusters[cluster] = LocalInstance(dsn, identity, running)
+            instance = LocalInstance(dsn, identity, running)
+            _managed_clusters[cluster] = instance
         yield dsn
     finally:
         if launcher or not running:
             _managed_clusters.pop(cluster, None)
-        if not running:
+        if not running and not (instance and instance.stopped):
             command("pg_ctl","-D",cluster,"-m","fast","-w","stop",check=True)

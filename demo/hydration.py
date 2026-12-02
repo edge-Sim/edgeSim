@@ -56,7 +56,7 @@ def checkpoint_after_stop(path, events):
     from nedb import _native
     path = Path(path)
     if any((path / name).exists() for name in (".edgesim-appending", ".edgesim-resetting")):
-        events.put("Checkpoint deferred until interrupted writes recover on restart.")
+        events.put("Checkpoint deferred. The old journal retains its interrupted-write marker.")
         return
     if os.getenv("NITRO_NEDB_HYDRATION", "true").lower() != "true":
         events.put("Hydration checkpoints are disabled.")

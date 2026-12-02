@@ -6,8 +6,8 @@
   function notify(message) {
     Guide.toast("Console", message);
   }
-  async function api(op, body) {
-    const response = await fetch("/api/" + op, body === undefined ? {} : {
+  async function api(op, body, signal) {
+    const response = await fetch("/api/" + op, body === undefined ? {signal} : {signal,
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)
     });
     if (!response.ok) {

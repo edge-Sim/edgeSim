@@ -37,10 +37,10 @@ window.TimeTravel = (() => {
     get("history").onclick = () => openView("history");
 
     let current, confirmation, posting = false, timer, revision = 0, stepSignature, busy = false, stopped = false;
-    let submitIssue;
+    let submitIssue, disconnectedAt;
     function controls() {
-      get("run").disabled = !current?.available || !liveId() || posting || busy || !!confirmation;
-      fresh("replace").disabled = posting || !confirmation || confirmation !== liveId();
+      get("run").disabled = disconnectedAt != null || !current?.available || !liveId() || posting || busy || !!confirmation;
+      fresh("replace").disabled = disconnectedAt != null || posting || !confirmation || confirmation !== liveId();
     }
     function closeConfirm() {
       confirmation = null;
@@ -101,10 +101,23 @@ window.TimeTravel = (() => {
     async function check() {
       const version = ++revision;
       try {
-        const job = await api("fresh-stores");
-        if (revision === version) reflect(job);
+        const job = await api("fresh-stores", undefined, AbortSignal.timeout(3000));
+        if (revision === version) {
+          disconnectedAt = null;
+          reflect(job);
+        }
       } catch (error) {
-        if (revision === version) {current = null; controls(); message("Store status unavailable. " + error.message);}
+        if (revision === version) {
+          disconnectedAt ??= Date.now();
+          const seconds = Math.floor((Date.now() - disconnectedAt) / 1000);
+          get("run").disabled = true;
+          fresh("replace").disabled = true;
+          fresh("status").textContent = "Reconnecting to the EdgeSim launcher · " + seconds + " s";
+          const last = current?.steps?.at(-1);
+          message((last ? "Last reported step: " + last.label + ". " : "") +
+            (seconds >= 10 ? "If the terminal has returned to its prompt, run python -m demo to resume. " : "") +
+            "This page will reconnect automatically.");
+        }
       } finally {
         if (revision === version) schedule(busy ? 450 : 1500);
       }

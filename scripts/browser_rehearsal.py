@@ -250,14 +250,36 @@ def rehearse_fresh_stores(page, url, directory):
             posts.append(request.post_data_json)
     page.on("request", observe)
     page.locator("#time-run").click()
-    with page.expect_response(lambda r: r.url == endpoint and r.request.method == "POST") as submitted:
-        page.locator("#fresh-replace").evaluate("(button) => { button.click(); button.click(); }")
-    assert submitted.value.ok, submitted.value.text()
-    assert posts == [{"confirm": "REPLACE", "run_id": old["run_id"]}], posts
-    duplicate = page.request.post(endpoint, data=posts[0])
-    assert duplicate.ok or duplicate.status in (400, 409, 503), duplicate.text()
-    page.locator("body.fresh-busy").wait_for(state="attached", timeout=10000)
-    page.locator("#fresh-steps li").first.wait_for()
+    # Hold one real PostgreSQL backend during fast shutdown so the browser
+    # has time to lose contact, reconnect, and observe the same ongoing run.
+    import psutil
+    with connect() as delayed:
+        backend = psutil.Process(delayed.info.backend_pid)
+        backend.suspend()
+        try:
+            with page.expect_response(lambda r: r.url == endpoint and r.request.method == "POST") as submitted:
+                page.locator("#fresh-replace").evaluate("(button) => { button.click(); button.click(); }")
+            assert submitted.value.ok, submitted.value.text()
+            assert posts == [{"confirm": "REPLACE", "run_id": old["run_id"]}], posts
+            duplicate = page.request.post(endpoint, data=posts[0])
+            assert duplicate.ok or duplicate.status in (400, 409, 503), duplicate.text()
+            page.locator("body.fresh-busy").wait_for(state="attached", timeout=10000)
+            page.locator("#fresh-steps li").first.wait_for()
+            page.locator("#fresh-steps").get_by_text("process still running", exact=False).wait_for()
+            def disconnect(route):
+                route.abort("connectionreset")
+            page.route(endpoint, disconnect)
+            try:
+                page.get_by_text("Reconnecting to the EdgeSim launcher", exact=False).wait_for()
+                assert page.locator("#time-run").is_disabled()
+                assert "Stop the local PostgreSQL server" in page.locator("#fresh-error").inner_text()
+            finally:
+                page.unroute(endpoint, disconnect)
+            page.wait_for_function("document.getElementById('fresh-error').hidden")
+            assert page.request.get(endpoint).json()["state"] == "running"
+        finally:
+            if backend.is_running():
+                backend.resume()
     page.reload()
     page.wait_for_function("['running','complete'].includes(document.querySelector('#fresh-panel')?.dataset.state)")
     status = until_status(lambda s: s["state"] in ("complete", "failed"))

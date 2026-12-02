@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 import psycopg
 from psycopg.conninfo import make_conninfo
 
-from .localdb import managed_instance, pg_command
+from .localdb import managed_instance, pg_command, stop_postmaster
 from .reset import MARKER, SIGNATURE
 
 INTENT = ".edgesim-physical-reset.json"
@@ -107,14 +107,14 @@ def _sync_dir(path):
             os.close(fd)
 
 
-def arm_reset(root, journal, dsn):
+def arm_reset(root, journal, dsn, run_id=None):
     """Repeat preflight after the worker has stopped; persist the authorized identities."""
     identities = validate_reset(root, journal, dsn)
     root = checked_path(root)
     import psutil
     owner = psutil.Process()
     instance = managed_instance(root / "postgres", dsn)
-    intent = {"version": 1, "id": str(uuid4()), "stores": identities,
+    intent = {"version": 1, "id": str(uuid4()), "stores": identities, "run_id": run_id,
               "launcher": [owner.pid, owner.create_time()], "postmaster": instance.postmaster}
     with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as tmp:
         json.dump(intent, tmp)
@@ -128,7 +128,7 @@ def arm_reset(root, journal, dsn):
         temp.unlink(missing_ok=True)
 
 
-def _check_offline(cluster, plan):
+def _check_offline(cluster, plan, detail):
     import psutil
     status = pg_command("pg_ctl", "-D", cluster, "status", capture_output=True)
     pid_file = checked_path(cluster / "postmaster.pid")
@@ -142,19 +142,22 @@ def _check_offline(cluster, plan):
     except psutil.NoSuchProcess:
         owner_alive = False
     if not owner_alive and pid_file.exists():
-        postmaster = pid_file.read_text().splitlines()[:4]
+        fields = pid_file.read_text().splitlines()
+        postmaster = fields[:4]
         if postmaster == plan["postmaster"] and len(postmaster) == 4:
             if status.returncode == 3:
                 # The authorized postmaster also crashed, leaving its PID file.
                 return
             if status.returncode == 0:
+                if fields[-1].strip() == "stopping":
+                    stop_postmaster(cluster, postmaster, detail, already_stopping=True)
+                    return
                 password = checked_path(cluster.parent / "postgres.password").read_text().strip()
                 dsn = make_conninfo(host="127.0.0.1", port=int(postmaster[3]), dbname="edgesim",
                                     user="edgesim", password=password, connect_timeout=4)
                 _check_catalog(dsn, cluster)
-                pg_command("pg_ctl", "-D", cluster, "-m", "fast", "-w", "stop", check=True)
-                if not pid_file.exists():
-                    return
+                stop_postmaster(cluster, postmaster, detail)
+                return
     raise ValueError("PostgreSQL must be confirmed stopped before clearing either store")
 
 
@@ -199,7 +202,7 @@ def finish_reset(root, journal, report=None, detail=None):
             if _identity(current) != plan["stores"][name]:
                 raise ValueError(f"Refusing reset: {name} directory identity has changed")
             if name == "postgres" and current == active:
-                _check_offline(current, plan)
+                _check_offline(current, plan, detail or (lambda message: None))
             _check_tree(current, detail)
         candidates[name] = (active, parked)
     # Rename both directories first. Each rename is atomic; a partial rmtree

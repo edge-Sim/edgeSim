@@ -163,6 +163,11 @@ class Runtime:
 
 
 class Handler(BaseHTTPRequestHandler):
+    def log_request(self, code="-", size="-"):
+        if self.command == "GET" and self.path in ("/api/state", "/api/fresh-stores", "/api/startup") and code == 200:
+            return
+        super().log_request(code, size)
+
     def send_data(self, status, data, mime):
         self.send_response(status)
         self.send_header("Content-Type", mime)
@@ -342,7 +347,7 @@ def main(managed_database=False):
                 return conn.execute("SELECT system_identifier FROM pg_control_system()").fetchone()["system_identifier"]
 
         def replace(step, detail):
-            from .fresh_store import arm_reset, finish_reset, validate_reset
+            from .fresh_store import arm_reset, validate_reset
             step("Check ownership of the live demo stores")
             validate_reset(root, journal_path, dsn)
             old_cluster = cluster_id()
@@ -352,21 +357,22 @@ def main(managed_database=False):
             close_fleet(detail)
             try:
                 check_stop()
-                arm_reset(root, journal_path, dsn)
+                arm_reset(root, journal_path, dsn, server.fresh.run_id)
             except Exception:
                 # Validation can change while the worker is stopping.
                 if not stop.is_set():
                     open_fleet()
                 raise
             step("Stop the local PostgreSQL server")
-            # A borrowed postmaster normally outlives this console. After confirmation,
-            # stop the exact instance whose catalog and store identities were checked.
-            from .localdb import managed_instance, pg_command
-            cluster = root / "postgres"
-            if managed_instance(cluster, dsn).attached:
-                pg_command("pg_ctl", "-D", cluster, "-m", "fast", "-w", "stop", check=True)
+            from .localdb import stop_for_replacement
+            stop_for_replacement(root / "postgres", dsn, detail)
             pg_services.close()
-            finish_reset(root, journal_path, report=step, detail=detail)
+            rebuild(step, detail, old_cluster)
+
+        def rebuild(step, detail, old_cluster=None):
+            from .fresh_store import finish_reset
+            if not finish_reset(root, journal_path, report=step, detail=detail):
+                raise RuntimeError("Confirmed replacement receipt is missing")
             check_stop()
             step("Initialize and start a new PostgreSQL cluster")
             start_pg()
@@ -394,8 +400,14 @@ def main(managed_database=False):
                     resources.enter_context(launcher_lease(root))
                     resources.callback(pg_services.close)
                     if standard_paths:
-                        from .fresh_store import finish_reset
-                        finish_reset(root, journal_path)
+                        from .fresh_store import INTENT, checked_path
+                        marker = checked_path(root / INTENT)
+                        if marker.is_file():
+                            plan = json.loads(marker.read_text())
+                            report("Resuming the confirmed store replacement")
+                            server.fresh.resume(plan.get("run_id") or plan["id"], rebuild)
+                            report("Console ready")
+                            return
                     report("Starting local PostgreSQL")
                     start_pg()
                 open_fleet()

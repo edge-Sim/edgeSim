@@ -47,9 +47,18 @@ class FreshRun:
             if self.state == "running" and self.steps:
                 self.steps[-1]["detail"] = message
 
-    def run(self):
+    def resume(self, run_id, operation):
+        """Publish recovery progress from the startup thread before the fleet goes live."""
+        with self.lock:
+            self.state = "running"
+            self.run_id = run_id
+        self.run(operation)
+        if self.error:
+            raise RuntimeError(self.error)
+
+    def run(self, operation=None):
         try:
-            self.replace(self.step, self.detail)
+            (operation or self.replace)(self.step, self.detail)
         except (Exception, SystemExit) as exc:
             with self.lock:
                 self.error = str(exc) or type(exc).__name__
