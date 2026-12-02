@@ -1,5 +1,6 @@
 """Run pgserver's packaged Postgres binaries over authenticated loopback TCP."""
 from contextlib import contextmanager
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import secrets
@@ -13,12 +14,45 @@ from psycopg.conninfo import make_conninfo
 from .terminal import isolated_process
 
 
-# Only a context which started this postgres instance may authorize deletion.
+@dataclass(frozen=True)
+class LocalInstance:
+    dsn: str
+    postmaster: tuple
+    attached: bool
+
+
 _managed_clusters = {}
 
 
-def managed_cluster_dsn(cluster):
-    return _managed_clusters.get(Path(cluster).absolute())
+def _postmaster_identity(cluster):
+    from .fresh_store import checked_path
+    fields = checked_path(cluster / "postmaster.pid").read_text().splitlines()
+    if len(fields) < 4:
+        raise ValueError("PostgreSQL has not published its complete instance identity")
+    return tuple(fields[:4])  # PID, data directory, start time, and port
+
+
+def managed_instance(cluster, dsn):
+    instance = _managed_clusters.get(cluster)
+    if not instance or instance.dsn != dsn or instance.postmaster != _postmaster_identity(cluster):
+        raise ValueError("The running PostgreSQL instance does not match the launcher's local demo connection")
+    return instance
+
+
+@contextmanager
+def launcher_lease(root):
+    """Keep the local launcher exclusive through worker restarts and PGDATA replacement."""
+    from fasteners import InterProcessLock
+    from .fresh_store import checked_path
+    root = checked_path(root)
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = InterProcessLock(str(checked_path(root / "launcher.lock")))
+    if not lock.acquire(blocking=False):
+        raise ValueError("Another EdgeSim launcher is using this demo directory")
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def pg_command(name, *args, **options):
@@ -39,7 +73,7 @@ def available_port():
 
 
 @contextmanager
-def local_database(root, *, temporary_port=False):
+def local_database(root, *, temporary_port=False, launcher=False):
     from .fresh_store import checked_path
     root = checked_path(root)
     root.mkdir(mode=0o700, exist_ok=True)
@@ -71,7 +105,8 @@ def local_database(root, *, temporary_port=False):
         raise ValueError("EDGESIM_PG_PORT must be between 1 and 65535")
     running = command("pg_ctl","-D",cluster,"status",capture_output=True).returncode == 0
     if running:
-        port = int((cluster / "postmaster.pid").read_text().splitlines()[3])
+        attached_identity = _postmaster_identity(cluster)
+        port = int(attached_identity[3])
     else:
         log = root / "postgres.log"
         options = "-h 127.0.0.1"
@@ -102,10 +137,12 @@ def local_database(root, *, temporary_port=False):
             if not admin.execute("SELECT 1 FROM pg_database WHERE datname='edgesim'").fetchone():
                 admin.execute("CREATE DATABASE edgesim")
         dsn = make_conninfo(admin_dsn, dbname="edgesim")
-        if not running:
-            _managed_clusters[cluster] = dsn
+        if launcher or not running:
+            identity = attached_identity if running else _postmaster_identity(cluster)
+            _managed_clusters[cluster] = LocalInstance(dsn, identity, running)
         yield dsn
     finally:
-        if not running:
+        if launcher or not running:
             _managed_clusters.pop(cluster, None)
+        if not running:
             command("pg_ctl","-D",cluster,"-m","fast","-w","stop",check=True)

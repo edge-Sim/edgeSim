@@ -1,5 +1,6 @@
 """Exercise all 18 presenter controls against an isolated live EdgeSim instance."""
 import argparse
+from contextlib import contextmanager, ExitStack
 import json
 import os
 from pathlib import Path
@@ -310,12 +311,37 @@ def rehearse_fresh_stores(page, url, directory):
             conn.execute("DROP DATABASE rehearsal_keep_me")
 
 
+@contextmanager
+def prestarted_postgres(directory):
+    """Start the demo cluster independently so the launcher takes its attach path."""
+    from demo.localdb import available_port, local_database, pg_command
+
+    data = directory / ".edgesim"
+    cluster = data / "postgres"
+    with local_database(data, temporary_port=True):
+        pass
+    options = f"-h 127.0.0.1 -p {available_port()}"
+    if os.name != "nt":
+        options += " -c unix_socket_directories="
+    pg_command("pg_ctl", "-D", cluster, "-l", data / "postgres.log",
+               "-w", "-o", options, "start", check=True)
+    try:
+        yield
+    finally:
+        if pg_command("pg_ctl", "-D", cluster, "status", capture_output=True).returncode == 0:
+            pg_command("pg_ctl", "-D", cluster, "-m", "fast", "-w", "stop", check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fresh-stores-only", action="store_true", help="Run only the live store replacement rehearsal")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    with TemporaryDirectory() as tmp:
+    if not __package__:
+        sys.path.insert(0, str(root))
+    with TemporaryDirectory() as tmp, ExitStack() as resources:
+        if args.fresh_stores_only:
+            resources.enter_context(prestarted_postgres(Path(tmp)))
         env = {**os.environ, "PYTHONPATH":os.pathsep.join((str(root), os.getenv("PYTHONPATH","")))}
         env.pop("DATABASE_URL", None)
         env.pop("DEMO_DATABASE_URL", None)
@@ -343,7 +369,7 @@ def main():
                     if args.fresh_stores_only:
                         rehearse_fresh_stores(page, url, Path(tmp))
                         browser.close()
-                        print("PASS: browser physical store replacement, live samples, duplicate clicks and foreign database guard")
+                        print("PASS: prestarted PostgreSQL replaced, live samples sealed, duplicate clicks and foreign database guard verified")
                         return
                     rehearse(page, url)
                     page.set_viewport_size({"width":1440,"height":960})

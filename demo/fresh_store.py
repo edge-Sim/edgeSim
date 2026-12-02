@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 import psycopg
 from psycopg.conninfo import make_conninfo
 
-from .localdb import managed_cluster_dsn, pg_command
+from .localdb import managed_instance, pg_command
 from .reset import MARKER, SIGNATURE
 
 INTENT = ".edgesim-physical-reset.json"
@@ -93,8 +93,7 @@ def validate_reset(root, journal, dsn):
         raise ValueError("The journal lacks the EdgeSim ownership marker")
     if not checked_path(root / "postgres.password").is_file():
         raise ValueError("Managed PostgreSQL credential file is missing")
-    if not dsn or managed_cluster_dsn(cluster) != dsn:
-        raise ValueError("Physical reset requires the PostgreSQL instance started by this launcher")
+    managed_instance(cluster, dsn)
     _check_catalog(dsn, cluster)
     return {"journal": _identity(journal), "postgres": _identity(cluster)}
 
@@ -114,9 +113,9 @@ def arm_reset(root, journal, dsn):
     root = checked_path(root)
     import psutil
     owner = psutil.Process()
-    postmaster = checked_path(root / "postgres" / "postmaster.pid").read_text().splitlines()
+    instance = managed_instance(root / "postgres", dsn)
     intent = {"version": 1, "id": str(uuid4()), "stores": identities,
-              "launcher": [owner.pid, owner.create_time()], "postmaster": postmaster[:4]}
+              "launcher": [owner.pid, owner.create_time()], "postmaster": instance.postmaster}
     with tempfile.NamedTemporaryFile(mode="w", dir=root, delete=False) as tmp:
         json.dump(intent, tmp)
         tmp.flush()

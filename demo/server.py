@@ -293,7 +293,6 @@ def main(managed_database=False):
         journal_path = Path(args.journal).absolute()
         standard_paths = journal_path == root / "journal"
         pg_services = ExitStack()
-        resources.callback(pg_services.close)
         dsn = Store().dsn
         worker_lock = threading.Lock()
         worker = None
@@ -317,7 +316,7 @@ def main(managed_database=False):
             nonlocal dsn
             from .localdb import local_database
             check_stop()
-            dsn = pg_services.enter_context(local_database(root))
+            dsn = pg_services.enter_context(local_database(root, launcher=True))
 
         def open_fleet(fresh=False):
             nonlocal worker
@@ -360,6 +359,12 @@ def main(managed_database=False):
                     open_fleet()
                 raise
             step("Stop the local PostgreSQL server")
+            # A borrowed postmaster normally outlives this console. After confirmation,
+            # stop the exact instance whose catalog and store identities were checked.
+            from .localdb import managed_instance, pg_command
+            cluster = root / "postgres"
+            if managed_instance(cluster, dsn).attached:
+                pg_command("pg_ctl", "-D", cluster, "-m", "fast", "-w", "stop", check=True)
             pg_services.close()
             finish_reset(root, journal_path, report=step, detail=detail)
             check_stop()
@@ -385,6 +390,9 @@ def main(managed_database=False):
         def boot():
             try:
                 if owns_pg:
+                    from .localdb import launcher_lease
+                    resources.enter_context(launcher_lease(root))
+                    resources.callback(pg_services.close)
                     if standard_paths:
                         from .fresh_store import finish_reset
                         finish_reset(root, journal_path)
