@@ -48,7 +48,8 @@ class Store:
         self.dsn = dsn or os.getenv("DEMO_DATABASE_URL") or os.getenv("DATABASE_URL") or "dbname=nedb_demo"
 
     def connect(self):
-        return psycopg.connect(self.dsn, row_factory=dict_row, options="-c timezone=UTC")
+        # PostgreSQL recognizes GMT even when the named timezone files are absent.
+        return psycopg.connect(self.dsn, row_factory=dict_row, options="-c timezone=GMT")
 
     def init_schema(self):
         with self.connect() as conn:
