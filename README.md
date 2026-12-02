@@ -16,6 +16,8 @@ export NEDB_PORTAL_READS=1
 export NITRO_NEDB_HYDRATION=true
 export NEDB_FAST_FSYNC=1
 
+python -m venv .venv
+source .venv/bin/activate or source .venv/Scripts/activate on Windows
 python -m pip install -r requirements-local.txt
 python -m demo
 ```
