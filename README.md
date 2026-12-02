@@ -33,7 +33,9 @@ This README is written for independent evaluation. It separates:
 > timestamps, and snapshot hashes are run-specific and will differ on a fresh
 > run. The criteria and the method do not change.
 
-![Live fleet console with the Postgres and NEDB data paths](docs/fleet-console.webp)
+Open **What happened while Remote was offline?** to inspect the arrival-time and recovered source-time views of R-5. **Reconstruct this moment** holds the cutoff fixed. **Run on fresh stores** repeats the measurement on isolated stores. **Compare a live timestamp** and **Rewind the live fleet** query the presenter's journal.
+
+![R-5 reconstructed at the same incident cutoff](docs/time-travel.png)
 
 ---
 

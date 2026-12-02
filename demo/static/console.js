@@ -45,6 +45,7 @@
     byId("seq").textContent = "#" + state.head.toLocaleString();
     byId("backlog").textContent = state.backlog.toLocaleString();
     byId("pause").textContent = state.running ? "Pause simulation" : "Resume simulation";
+    byId("fleet-title").textContent = historical ? "Fleet & incidents at #" + historical.seq : "Fleet & incidents";
     byId("live").hidden = !historical;
     const last = state.verification, summary = byId("last-check");
     summary.hidden = !last;
@@ -97,6 +98,7 @@
     catch(e) {notify(e.message);}
   };
   document.querySelector(".dialog-close").onclick = () => byId("investigation").close();
+  TimeTravel.init(api, openView);
   Guide.init();
   Incident.init(api, Guide.cue);
   Evaluator.init(api);

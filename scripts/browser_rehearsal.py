@@ -17,6 +17,12 @@ def rehearse(page, url):
     page.goto(url)
     page.locator(".fv-device").first.wait_for()
     assert page.locator(".fv-device").count() == 24
+    page.get_by_role("button", name="Reconstruct this moment").click()
+    assert page.locator("#time-old").text_content() == "161.31"
+    assert page.locator("#time-new").text_content() == "325"
+    assert "1 R-5 alert" in page.locator("#time-valid").text_content()
+    page.locator("#time-return").click()
+    assert page.locator("#time-answer").is_hidden()
     steps = page.locator("#walkthrough button").first
     dialog = page.locator("#investigation")
     for number in range(1, 19):
@@ -180,6 +186,17 @@ def main():
                     rehearse(page, url)
                     page.set_viewport_size({"width":1440,"height":960})
                     rehearse_review(page, url, Path(tmp))
+                    last_cutoff = page.locator("#time-cutoff").text_content()
+                    page.locator("#time-run").click()
+                    page.wait_for_function("previous => document.querySelector('#time-cutoff').textContent !== previous && !document.querySelector('#time-run').disabled", arg=last_cutoff, timeout=120000)
+                    page.get_by_text("Measured this session · A9", exact=True).wait_for(timeout=120000)
+                    page.locator("#time-reconstruct").click()
+                    assert page.locator("#time-new").text_content() == "325"
+                    page.locator("#time-investigate").click()
+                    page.locator("#investigation .iv-split").wait_for()
+                    page.locator(".dialog-close").click()
+                    page.locator("#time-history").click()
+                    page.locator("#investigation .iv-slider").wait_for()
                     browser.close()
                 print("PASS: live F-3 reveal, SQL mismatch verdicts, 18-step guide, isolated 12-check review, exports and mobile layout")
             finally:

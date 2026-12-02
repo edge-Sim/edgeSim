@@ -2,16 +2,25 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0b1119"><title>EdgeSim · Fleet operations</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/console.css"><link rel="stylesheet" href="/review.css"><link rel="stylesheet" href="/topology.css"><link rel="stylesheet" href="/fleet.css"><link rel="stylesheet" href="/deck.css"><link rel="stylesheet" href="/investigate.css">
-<script defer src="/topology.js"></script><script defer src="/investigate.js"></script><script defer src="/fleet.js"></script><script defer src="/deck.js"></script><script defer src="/rehearsal.js"></script><script defer src="/incident.js"></script><script defer src="/guide.js"></script><script defer src="/review.js"></script><script defer src="/console.js"></script></head>
+<link rel="stylesheet" href="/console.css"><link rel="stylesheet" href="/review.css"><link rel="stylesheet" href="/topology.css"><link rel="stylesheet" href="/fleet.css"><link rel="stylesheet" href="/deck.css"><link rel="stylesheet" href="/investigate.css"><link rel="stylesheet" href="/time-travel.css">
+<script defer src="/topology.js"></script><script defer src="/investigate.js"></script><script defer src="/fleet.js"></script><script defer src="/deck.js"></script><script defer src="/rehearsal.js"></script><script defer src="/incident.js"></script><script defer src="/guide.js"></script><script defer src="/review.js"></script><script defer src="/time-travel.js"></script><script defer src="/console.js"></script></head>
 <body class="booting"><header class="mast"><div class="mastinner"><a class="brand" href="#overview" aria-label="EdgeSim overview"><span class="brandmark" aria-hidden="true"></span>EdgeSim</a><span class="mastline"></span><span class="maker">INTERCHAINED</span><nav aria-label="Console sections"><a href="#overview">Overview</a><a href="#operations">Operations</a><a href="#evidence">Journal</a></nav><span id="clock">— UTC</span></div></header>
-<main><section id="overview" aria-labelledby="page-title"><div class="intro"><div><div class="kicker"><span class="hairline"></span> NEDB SHADOW WRITE</div><h1 id="page-title">Fleet operations</h1></div><div class="intro-actions"><span id="mode" class="status">Connecting</span><button id="open-incident" class="gold-btn" aria-haspopup="dialog">Try the live reveal ↗</button><button id="open-review" aria-haspopup="dialog">Evaluator review</button><button id="pause">Pause simulation</button><button id="verify">Verify records <span aria-hidden="true">↗</span></button></div></div>
+<main><section id="overview" aria-labelledby="page-title"><div class="intro"><div><div class="kicker"><span class="hairline"></span> INTERCHAINED / NEDB</div><h1 id="page-title">Operational evidence</h1></div><div class="intro-actions"><span id="mode" class="status">Connecting</span><button id="open-incident" aria-haspopup="dialog">Try the live reveal ↗</button><button id="open-review" aria-haspopup="dialog">Evaluator review</button><button id="pause">Pause simulation</button><button id="verify">Verify records <span aria-hidden="true">↗</span></button></div></div>
 <section id="boot-panel" class="panel boot-panel" aria-labelledby="boot-title">
 <div><div class="kicker">SYSTEM STARTUP</div><h2 id="boot-title" role="status">Connecting to EdgeSim</h2></div>
 <output id="boot-time" aria-label="Startup elapsed time">0 s</output>
 <progress id="boot-progress" aria-label="Startup in progress"></progress>
 <button type="button" id="boot-stop">Stop server</button></section>
 <p id="last-check" hidden></p>
+<section id="time-travel" aria-labelledby="time-title">
+<div class="time-heading"><div><p class="time-label">Time travel / Remote site</p><h2 id="time-title">What happened while Remote was offline?</h2></div><span id="time-origin"></span></div>
+<p class="time-intro">R-5 kept measuring pressure during a network outage. Inspect the operator’s view, then bring the recovered readings back to the same instant.</p>
+<div class="time-cut">Incident cutoff <time id="time-cutoff">—</time></div>
+<div class="time-grid">
+<article><h3>Known at the time <small>AS OF</small></h3><p class="time-number"><strong id="time-old">—</strong> <small>kPa</small></p><p id="time-arrival"></p></article>
+<article class="time-later"><h3>Recovered after reconnect <small>VALID AS OF</small></h3><div id="time-cover"><p>Which pressure reading belongs to this instant?</p><button id="time-reconstruct" disabled>Reconstruct this moment</button></div><div id="time-answer" hidden aria-live="polite"><p class="time-number"><strong id="time-new">—</strong> <small>kPa</small></p><p id="time-valid"></p><button id="time-return">Return to the operator’s view</button></div></article>
+</div><p id="time-status" role="status"></p>
+<div class="time-actions"><button id="time-run">Run on fresh stores</button><button id="time-investigate">Compare a live timestamp</button><button id="time-history">Rewind the live fleet</button></div></section>
 <div class="metrics"><div><span>Fleet availability</span><strong id="availability">—</strong><small>devices reporting</small></div><div><span>Open incidents</span><strong id="alert-count">—</strong><small>Postgres alert state</small></div><div><span>Journal head</span><strong id="seq">—</strong><small>sealed sequence</small></div><div><span>Outbox backlog</span><strong id="backlog">—</strong><small>awaiting shadow write</small></div></div>
 <div class="panel topology-panel"><div class="panelhead"><h2>Live data path</h2><span class="legend"><i></i> Application <i></i> Journal</span></div><div id="topology"></div></div>
 <section id="custody" class="panel custody" aria-labelledby="custody-title">
@@ -21,7 +30,7 @@
 <div class="custody-legend"><span class="sealed"><b id="custody-sealed">—</b> Sealed</span><span class="awaiting"><b id="custody-awaiting">—</b> Awaiting seal</span><span class="transit"><b id="custody-transit">—</b> Awaiting delivery</span></div></div></div></section>
 <div id="walkthrough" class="walkthrough"></div>
 <details id="presenter-notes"><summary>Presenter notes <span id="note-count"></span></summary><label><input type="checkbox" id="guide-toasts" checked> Show presenter toasts</label><ol id="note-list"></ol></details></section>
-<section id="operations" class="section"><div class="sectionheading"><div class="kicker">POSTGRES</div><h2>Fleet &amp; incidents</h2><button id="live" hidden>Return to live</button></div><div class="opsgrid"><div id="fleet" class="panel"></div><div id="incidents" class="panel"></div></div></section>
+<section id="operations" class="section"><div class="sectionheading"><div class="kicker">POSTGRES</div><h2 id="fleet-title">Fleet &amp; incidents</h2><button id="live" hidden>Return to live</button></div><div class="opsgrid"><div id="fleet" class="panel"></div><div id="incidents" class="panel"></div></div></section>
 <section class="section" id="controls"><div class="sectionheading"><h2>Control deck</h2></div><div id="deck" class="panel"></div></section>
 <section class="section" id="evidence"><div class="sectionheading"><div class="kicker gold">NEDB</div><h2>Journal activity</h2></div><div class="panel" id="tail"></div></section>
 <footer><span>INTERCHAINED LLC</span><span>EdgeSim · Local simulation</span></footer></main>

@@ -1,0 +1,26 @@
+body.booting #time-travel {display:none}
+#time-travel {margin:0 0 24px;padding:clamp(20px,3vw,44px);border:1px solid #38424c;background:#101820;border-radius:4px}
+.time-heading,.time-actions {display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.time-label,#time-origin,.time-cut {font:12px var(--mono);color:var(--muted)}
+.time-label {text-transform:uppercase;letter-spacing:.13em;margin-bottom:12px}
+#time-title {font-size:clamp(27px,3.2vw,50px);font-weight:510;letter-spacing:-.045em;line-height:1.1}
+.time-intro {max-width:72ch;margin:12px 0 22px;color:#bdc8d4;line-height:1.55}
+.time-cut {border-top:1px solid var(--line);padding:14px 0}
+.time-cut time {margin-left:8px;color:var(--ink);overflow-wrap:anywhere}
+.time-grid {display:grid;grid-template-columns:1fr 1fr;border-block:1px solid var(--line)}
+.time-grid article {padding:18px 16px 20px 0}
+.time-grid .time-later {border-left:1px solid var(--line);padding-left:24px}
+.time-grid h3 {font-size:16px;font-weight:550}
+.time-number {margin:7px 0;color:#bbd1e3}
+.time-number strong {font-size:clamp(36px,4vw,66px);letter-spacing:-.05em;font-weight:480;font-variant-numeric:tabular-nums}
+.time-later .time-number {color:var(--gold)}
+#time-cover p,#time-arrival,#time-valid,#time-status {font-size:14px;line-height:1.5;color:var(--muted)}
+#time-cover p {margin:12px 0}
+#time-reconstruct {background:#e2c38f;color:#13181d;border-color:#e2c38f}
+#time-status:not(:empty) {margin:14px 0}
+.time-actions {justify-content:flex-start;margin-top:16px}
+@media(max-width:620px){.time-grid{grid-template-columns:1fr}.time-grid .time-later{border-left:0;border-top:1px solid var(--line);padding-left:0}.time-actions button{flex-grow:1}}
+
+#time-return {margin-top:12px}
+
+.time-grid h3 small {display:inline-block;margin-left:.5em;font:10px var(--mono);letter-spacing:.08em;color:var(--muted)}
