@@ -20,7 +20,7 @@ from .runtime_worker import Worker
 from .review import Review
 from .simulation import Simulation
 from .store import Store
-from .terminal import stop_keys
+from .terminal import StopRequest, stop_keys
 from .verify import tamper, verify
 
 STATIC = Path(__file__).with_name("static")
@@ -49,7 +49,7 @@ class Runtime:
         self.start()
 
     def start(self):
-        self.comparison = temporal.LiveComparison(self.journal, self.store.stop)
+        self.comparison = temporal.LiveComparison(self.journal, self.store.stop, self.store)
         self.run_id = uuid4().hex
         self.last_verify = None
         self.writer_error = None
@@ -85,7 +85,7 @@ class Runtime:
         self.journal.close()
 
     def progress(self):
-        return self.comparison.progress
+        return {**self.comparison.progress, "cached_through":len(self.comparison.rows)}
 
     def finish(self):
         self.shutdown.set()
@@ -215,7 +215,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise ValueError("Expected a JSON object")
             if self.path == "/api/shutdown":
-                self.server.stop_requested.set()
+                self.server.stop_requested.request("HTTP POST /api/shutdown")
                 self.json(202, {"stopping": True})
             elif self.server.stop_requested.is_set():
                 self.json(503, {"error":self.server.stage})
@@ -241,9 +241,11 @@ def main(managed_database=False):
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--tick", type=float, default=2)
     parser.add_argument("--journal", default=os.getenv("EDGESIM_JOURNAL", ".edgesim/journal"))
+    parser.add_argument("--no-terminal-keys", action="store_true",
+                        help="Disable Windows terminal key reading; OS interrupts and UI Stop remain available")
     args = parser.parse_args()
-    stop = threading.Event()
-    with stop_keys(stop), ExitStack() as resources, ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+    stop = StopRequest()
+    with stop_keys(stop, terminal_keys=not args.no_terminal_keys), ExitStack() as resources, ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         server.allowed_hosts = {f"{h}:{server.server_port}" for h in ("localhost", "127.0.0.1")}
         server.stop_requested = stop
         server.started = time.monotonic()
@@ -266,6 +268,8 @@ def main(managed_database=False):
 
         def boot():
             try:
+                if stop.is_set():
+                    return
                 if managed_database and not (os.getenv("DEMO_DATABASE_URL") or os.getenv("DATABASE_URL")):
                     from .localdb import local_database
                     report("Starting local PostgreSQL")
@@ -295,11 +299,12 @@ def main(managed_database=False):
                     print(f"[startup +{time.monotonic()-server.started:.0f}s] {server.stage}", file=sys.stderr, flush=True)
                     next_update = time.monotonic() + 5
         except KeyboardInterrupt:
-            pass
+            stop.request("keyboard interrupt")
         finally:
             stop.set()
             server.review.request_close()
-            print("EdgeSim is stopping. Finishing the current database operation.", file=sys.stderr, flush=True)
+            reason = stop.source or "launcher cleanup"
+            print(f"EdgeSim is stopping. Source: {reason}.", file=sys.stderr, flush=True)
             def close_stores():
                 try:
                     worker.close(server.runtime, args.journal, report)

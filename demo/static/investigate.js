@@ -153,7 +153,7 @@
     return card;
   }
 
-  function watchReplay(ctx, progress, active) {
+  function watchReplay(ctx, progress, active, onProgress) {
     const start = performance.now();
     let timer;
     let ended = false;
@@ -165,6 +165,8 @@
       if (ended || !active() || !progress.isConnected) return;
       try {
         const info = await ctx.api("temporal/progress");
+        if (ended || !active()) return;
+        onProgress?.(info);
         const speed = info.ops_per_second;
         const pace = speed > 0 ? " · " + Math.round(speed).toLocaleString() + " ops/s · about " +
           Math.ceil((info.total - info.read) / speed) + " s remaining" : "";
@@ -205,8 +207,16 @@
       clearTimeout(timer);
       if (loading !== requested) update();
     });
+    let loadedSequence = 0;
+    const loaded = button("View loaded fleet", () => {
+      slider.value = exact.value = String(loadedSequence);
+      requested = loadedSequence;
+      clearTimeout(timer);
+      update();
+    });
+    loaded.hidden = true;
     label.append(slider);
-    body.append(group("iv-controls", label, exact, seq, show,
+    body.append(group("iv-controls", label, exact, seq, show, loaded,
       button("Back to live", () => {dialog.close(); ctx.onLive();})), output);
 
     async function update() {
@@ -215,11 +225,17 @@
       loading = n;
       const progress = message("Reconstructing the fleet at #" + n + "…");
       output.replaceChildren(progress);
-      const stopWatching = watchReplay(ctx, progress, () => active() && token === request);
+      loaded.hidden = true;
+      const stopWatching = watchReplay(ctx, progress, () => active() && token === request, info => {
+        loadedSequence = info.cached_through;
+        loaded.hidden = !(loadedSequence > 0 && loadedSequence < n);
+        loaded.textContent = "View loaded fleet at #" + loadedSequence;
+      });
       try {
         const data = await ctx.api("history", {seq:n});
         if (!active() || token !== request || n !== Number(slider.value)) return false;
         current = data;
+        loaded.hidden = true;
         resolvePreview(data);
         if (requested === n) display(data);
         else output.replaceChildren(group("iv-split",
@@ -251,7 +267,10 @@
       clearTimeout(timer);
       timer = setTimeout(() => {if (active()) update();}, 160);
     });
-    update();
+    if (ctx.initialSeq == null) {
+      output.replaceChildren(message("Choose a sequence, then open the fleet snapshot."));
+      resolvePreview(true);
+    } else update();
     return preview.finally(() => dialog.removeEventListener("close", closed));
   }
 

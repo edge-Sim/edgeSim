@@ -33,9 +33,11 @@ This README is written for independent evaluation. It separates:
 > timestamps, and snapshot hashes are run-specific and will differ on a fresh
 > run. The criteria and the method do not change.
 
-Open **What happened while Remote was offline?** to inspect the arrival-time and recovered source-time views of R-5. **Reconstruct this moment** holds the cutoff fixed. **Run on fresh stores** repeats the measurement on isolated stores. **Compare a live timestamp** and **Rewind the live fleet** query the presenter's journal. The live timestamp view captures a sealed tip, checks the native object hashes and caches the fields needed for replay in memory. Its first comparison reports loading progress. Later comparisons read newly sealed objects and reuse the existing history. A9 independently exercises the native temporal queries. **Stop server** is available inside the timestamp dialog.
+Open **What happened while Remote was offline?** to inspect the arrival-time and recovered source-time views of R-5. **Reconstruct this moment** holds the cutoff fixed. **Run on fresh stores** repeats the measurement on isolated stores. **Compare a live timestamp** and **Rewind the live fleet** query the presenter's journal. The live timestamp view captures a sealed tip, checks sequence continuity and the previous-hash links while caching native operations in memory. Its first comparison reports loading progress. Later comparisons read newly sealed objects and reuse the existing history. A9 independently exercises the native temporal queries. **Stop server** is available inside the timestamp dialog.
 
-Rewind accepts an exact committed sequence. Select **View fleet at sequence** while it loads and the console opens that snapshot when it is ready. Both replay views show measured operations per second, remaining-time estimates and elapsed time. The first read builds an in-memory cache that the two views share.
+Rewind accepts an exact committed sequence. Select **View fleet at sequence** while it loads and the console opens that snapshot when it is ready. Both replay views show measured operations per second, remaining-time estimates and elapsed time. Rewind reads forward in pages of up to 256 operations and stops at the selected sequence. Completed pages can be opened while a longer replay continues. On warm stores with gaps in the native changefeed index, EdgeSim uses outbox sequence IDs to locate records in NEDB and checks each returned identity and journal link. Timestamp comparison examines the sealed tip so it can include late arrivals.
+
+A Linux rehearsal reopened a checkpoint with 87,633 journal operations and requested sequence 1,668. The previous reader took 2.921 s to reconstruct the snapshot. The paged reader took 0.112 s for its first request and 0.226 ms to reconstruct it again from memory. Both matched native AS OF. These are backend timings on one machine.
 
 The launcher owns the console and supervises the fleet worker. After Stop, the console shows checkpoint and database shutdown progress and declines further mutations. A responsive worker requests a hydration checkpoint and waits for its published sequence and head. If a worker stays unresponsive for six seconds before checkpointing, the launcher ends that worker and checks the journal in a separate process. An interrupted append or reset is recovered at the next start. Checkpoint confirmation has a separate three-minute budget. The shutdown rehearsal suspends a real worker and verifies both stores after restart.
 
@@ -400,6 +402,7 @@ default loose-object format. One server process must own the journal.
 
 ### 9.3 Stopping and resetting
 
+- Windows Git Bash: the launcher reads new stop keys from the controlling terminal and logs the source of a shutdown request. Use `python -m demo --no-terminal-keys` to use the browser Stop control and operating-system interrupts without the Windows keystroke reader.
 - Foreground terminal: **Ctrl+C** or **Ctrl+Z** (Windows console sessions
   also accept **Ctrl+Break**). The terminal prints **EdgeSim stopped**
   after cleanup.

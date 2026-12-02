@@ -71,7 +71,9 @@ class Rehearsal(unittest.TestCase):
                         # Keep T strictly inside a native millisecond transaction-time interval.
                         time.sleep(0.005)
                         stop = Event()
-                        reader = LiveComparison(journal, stop)
+                        reader = LiveComparison(journal, stop, store)
+                        self.assertEqual(reader.rewind(12)[0], as_of(journal, 12))
+                        self.assertEqual(len(reader.rows), 12)
                         self.assertEqual(reader.compare(during), believed_vs_true(journal, during))
                         sim.control("heal")
                         verified = verify(store, journal)

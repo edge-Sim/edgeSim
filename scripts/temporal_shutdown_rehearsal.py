@@ -71,6 +71,8 @@ def main():
                     return 0 < info["read"] < info["total"]
 
                 wait_for(reading, 15, "in-flight cold replay")
+                early = api("history", {"seq":12})
+                assert early["seq"] == 12 and len(early["fleet"]) == 12
                 started = time.monotonic()
                 if method.startswith("HTTP"):
                     assert api("shutdown", {})["stopping"]

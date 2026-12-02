@@ -1,10 +1,8 @@
 """Historical projections of sealed mutations from the embedded NEDB store."""
 from datetime import datetime, timezone
-import json
 import time
 from threading import Event, Lock
 
-from .journal_recovery import digest
 
 
 TABLES = ("devices", "readings", "alerts", "operator_actions")
@@ -84,7 +82,8 @@ def believed_vs_true(journal, at, site="Remote"):
 class LiveComparison:
     """Read one immutable native tip, retaining only fields used by temporal replay."""
 
-    def __init__(self, journal, shutdown):
+    def __init__(self, journal, shutdown, store=None):
+        self.store = store
         self.journal = journal
         self.shutdown = shutdown
         self.closed = Event()
@@ -103,13 +102,12 @@ class LiveComparison:
             self.rows.clear()
 
     def rewind(self, seq):
+        head, tip = self.journal.sealed_tip()
+        if isinstance(seq, bool) or not isinstance(seq, int) or not 0 <= seq <= head:
+            raise ValueError("Sequence is outside the sealed journal")
+        self._extend(seq, tip if seq == head else None)
         with self.lock:
             self.check()
-            head, tip = self.journal.sealed_tip()
-            if isinstance(seq, bool) or not isinstance(seq, int) or not 0 <= seq <= head:
-                raise ValueError("Sequence is outside the sealed journal")
-            if seq > len(self.rows):
-                self._extend(head, tip)
             snapshot = {t:{} for t in TABLES}
             for i in range(seq):
                 if i % 256 == 0:
@@ -125,14 +123,15 @@ class LiveComparison:
 
     def compare(self, at):
         instant = _instant(at)
+        head, tip = self.journal.sealed_tip()
+        self._extend(head, tip)
         with self.lock:
             self.check()
-            head, tip = self.journal.sealed_tip()
-            self._extend(head, tip)
             self.progress = {"stage":"Comparing arrival and source times", "read":head, "total":head}
             # Match AS OF semantics even if the host clock stepped backwards.
             seq = 0
-            for i, row in enumerate(self.rows, 1):
+            for i in range(1, head+1):
+                row = self.rows[i-1]
                 if i % 256 == 0:
                     self.check()
                 if row[0] <= instant:
@@ -140,7 +139,8 @@ class LiveComparison:
             believed = {t:{} for t in TABLES}
             valid = {t:{} for t in TABLES}
             latest = {}
-            for i, (_, source, table, key, value) in enumerate(self.rows, 1):
+            for i in range(1, head+1):
+                _, source, table, key, value = self.rows[i-1]
                 if i % 256 == 0:
                     self.check()
                 if i <= seq:
@@ -160,30 +160,34 @@ class LiveComparison:
             return {"head":head, "seq":seq, "at":instant.isoformat(timespec="microseconds").replace("+00:00","Z"),
                     "believed":_site_state(believed, "Remote"), "true":_site_state(valid, "Remote")}
 
-    def _extend(self, head, tip):
-        new = []
-        address = tip
+    def _extend(self, target, tip):
         started = time.monotonic()
-        for seq in range(head, len(self.rows), -1):
-            self.check()
-            if not address or len(address) != 64 or any(c not in "0123456789abcdef" for c in address):
-                raise RuntimeError("Invalid NEDB object address during timestamp comparison")
-            if not new or len(new) % 64 == 0:
-                rate = len(new) / max(.001, time.monotonic() - started)
-                self.progress = {"stage":"Reading sealed NEDB operations", "read":len(self.rows)+len(new),
-                                 "total":head, "ops_per_second":round(rate, 1)}
-            data = (self.journal.path / "objects" / address[:2] / address[2:]).read_bytes()
-            if digest(data) != address:
-                raise RuntimeError(f"NEDB object failed content verification at #{seq}")
-            node = json.loads(data)
-            if node["seq"] != seq or node["coll"] != "journal":
-                raise RuntimeError(f"Unexpected journal operation at #{seq}")
-            doc = node["data"]
-            e = doc["entry"]
-            new.append((_instant(doc["transaction_time"]), _instant(doc["valid_from"]), e["table_name"],
-                        e["record_id"], None if e["op_kind"] == "delete" else e["after_state"]))
-            address = doc["previous_hash"]
-        if address != self.address:
-            raise RuntimeError("The published NEDB tip does not extend the cached history")
-        self.rows.extend(reversed(new))
-        self.address = tip
+        fetched = 0
+        while True:
+            with self.lock:
+                self.check()
+                after = len(self.rows)
+                if after >= target:
+                    if after == target and tip is not None and self.address != tip:
+                        raise RuntimeError("Cached prefix does not match the published NEDB tip")
+                    return
+                end = min(after + 256, target)
+                self.progress = {"stage":"Reading sealed NEDB operations", "read":after, "total":target,
+                                 "ops_per_second":round(fetched / max(.001, time.monotonic()-started), 1)}
+                rows = []
+                previous = self.address
+                for seq, node in enumerate(self.journal.replay_page(after, end, self.store), after+1):
+                    if node["_coll"] != "journal" or node["_seq"] != seq or node["previous_hash"] != previous:
+                        raise RuntimeError(f"NEDB replay chain mismatch at #{seq}")
+                    e = node["entry"]
+                    rows.append((_instant(node["transaction_time"]), _instant(node["valid_from"]),
+                                 e["table_name"], e["record_id"],
+                                 None if e["op_kind"] == "delete" else e["after_state"]))
+                    previous = node["_hash"]
+                if len(rows) != end-after or (end == target and tip is not None and previous != tip):
+                    raise RuntimeError(f"Incomplete or inconsistent NEDB replay page at #{end}")
+                self.rows.extend(rows)
+                self.address = previous
+                fetched += len(rows)
+            # Let an earlier sequence use the completed prefix between pages.
+            time.sleep(0)

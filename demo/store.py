@@ -189,6 +189,13 @@ class Store:
                    ORDER BY record_id, id DESC""", (record_ids, before)
             ).fetchall()
 
+    def replay_ids(self, after, through):
+        with self.connect() as conn:
+            return conn.execute("""
+                SELECT shadowed_seq, id FROM shadow_outbox
+                WHERE shadowed_seq > %s AND shadowed_seq <= %s ORDER BY shadowed_seq
+            """, (after, through)).fetchall()
+
     def pending(self, limit=100):
         with self.connect() as conn:
             return canonical(conn.execute(

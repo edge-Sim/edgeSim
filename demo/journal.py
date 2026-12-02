@@ -207,6 +207,30 @@ class Journal:
         raise RuntimeError(f"Journal paused: could not persist the batch in {manifest_path}. "
                            "Pending writes are retained. Stop EdgeSim and check directory access before restarting.")
 
+    def replay_page(self, after, through, store):
+        """Read a bounded native changefeed page, including warm-start index gaps."""
+        count = through - after
+        page = json.loads(self._core.since(after, count))["nodes"]
+        if len(page) == count and all(n["_seq"] == after+i for i, n in enumerate(page, 1)):
+            return page
+        # The pinned engine can have hydrated IDs before its changefeed index
+        # covers old sequences. SQL supplies only locators, never replay data.
+        head, tail, _ = self._published
+        ids = dict(zip(range(head-len(tail)+1, head+1), tail))
+        if store is not None:
+            ids.update((r["shadowed_seq"], r["id"]) for r in store.replay_ids(after, through))
+        result = []
+        for seq in range(after+1, through+1):
+            key = ids.get(seq)
+            raw = self._core.get("journal", str(key)) if key is not None else None
+            if raw is None:
+                raise RuntimeError(f"Missing native NEDB replay locator at #{seq}")
+            node = json.loads(raw)
+            if node["_seq"] != seq or node["_id"] != str(key) or node["entry"]["id"] != key:
+                raise RuntimeError(f"NEDB replay locator mismatch at #{seq}")
+            result.append(node)
+        return result
+
     def ops(self, as_of=None, valid_at=None):
         query = "FROM journal"
         if as_of is not None:

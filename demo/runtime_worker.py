@@ -109,7 +109,10 @@ class Worker:
             self.manager.shutdown()
         else:
             if process.is_alive():
-                report("Fleet worker stopped responding. Closing it and preserving the journal for restart recovery.")
+                if runtime is None:
+                    report("Startup cancelled before the fleet was ready.")
+                else:
+                    report("Fleet worker stopped responding. Closing it and preserving the journal for restart recovery.")
                 process.terminate()
                 process.join(1)
                 if process.is_alive():
