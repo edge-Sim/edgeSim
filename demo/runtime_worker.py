@@ -25,10 +25,10 @@ def _initialize(stop, events):
     Thread(target=watch_parent, name="launcher-lifetime", daemon=True).start()
 
 
-def _open(path, tick, dsn):
+def _open(path, tick, dsn, fresh=False):
     from .server import Runtime
     from .store import Store
-    return Runtime(path, tick, _events.put, _stop, Store(dsn, stop=_stop))
+    return Runtime(path, tick, _events.put, _stop, Store(dsn, stop=_stop), fresh=fresh)
 
 
 class RuntimeManager(BaseManager):
@@ -36,7 +36,7 @@ class RuntimeManager(BaseManager):
 
 
 RuntimeManager.register("open_runtime", callable=_open,
-                        exposed=("action", "status", "progress", "finish"))
+                        exposed=("action", "status", "progress", "finish", "identity"))
 
 
 class StopFlag:

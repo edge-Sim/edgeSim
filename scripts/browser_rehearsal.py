@@ -1,4 +1,5 @@
 """Exercise all 18 presenter controls against an isolated live EdgeSim instance."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -170,12 +171,155 @@ def rehearse_review(page, url, directory):
     panel.get_by_role("button", name="Close evaluator review").click()
 
 
+def rehearse_fresh_stores(page, url, directory):
+    """Confirm physical replacement, the browser lifecycle, and data loss boundaries."""
+    import psycopg
+
+    data = directory / ".edgesim"
+    endpoint = url + "/api/fresh-stores"
+
+    def live():
+        response = page.request.get(url + "/api/state")
+        assert response.ok, response.text()
+        return response.json()
+
+    def connect():
+        # Read the current values each time: replacement may rotate both the port and credentials.
+        cluster = data / "postgres"
+        port = (cluster / "postmaster.pid").read_text().splitlines()[3]
+        return psycopg.connect(host="127.0.0.1", port=port, user="edgesim", dbname="edgesim",
+                               password=(data / "postgres.password").read_text().strip(), autocommit=True)
+
+    def cluster_id():
+        with connect() as conn:
+            return conn.execute("SELECT system_identifier FROM pg_control_system()").fetchone()[0]
+
+    def until_status(done, timeout=90):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            response = page.request.get(endpoint)
+            assert response.ok, response.text()
+            status = response.json()
+            if done(status):
+                return status
+            page.wait_for_timeout(100)
+        raise AssertionError(f"Fresh-store progress timed out: {status}")
+
+    page.goto(url)
+    page.locator(".fv-device").first.wait_for(timeout=45000)
+    page.wait_for_function("!document.getElementById('time-run').disabled")
+    until_status(lambda s: s["available"] and s["state"] != "running")
+    # Acquire a real, sealed source reading and hold the simulation still so that
+    # a cancelled confirmation has an exact, reproducible head to compare.
+    if not live()["running"]:
+        page.get_by_role("button", name="Resume simulation", exact=True).click()
+    page.wait_for_function("document.querySelectorAll('.fv-device').length === 24")
+    with connect() as conn:
+        until = time.monotonic() + 20
+        while not conn.execute("SELECT EXISTS (SELECT 1 FROM readings)").fetchone()[0]:
+            assert time.monotonic() < until, "Fleet produced no readings"
+            page.wait_for_timeout(100)
+    page.get_by_role("button", name="Pause simulation", exact=True).click()
+    page.get_by_role("button", name="Resume simulation", exact=True).wait_for()
+    assert page.request.post(url + "/api/verify", data={}).json()["chain_ok"]
+    old = live()
+    with connect() as conn:
+        old_reading = conn.execute("SELECT id FROM readings ORDER BY received_time LIMIT 1").fetchone()[0]
+    old_cluster = cluster_id()
+    old_hash = old["tail"][0]["hash"]
+    # Use EdgeSim's own directory marker as the identity witness. A retained hard
+    # link prevents inode reuse when replacement deletes and recreates the file.
+    marker = data / "journal" / ".edgesim-directory"
+    witness = directory / "previous-journal-marker"
+    os.link(marker, witness)
+    assert os.path.samefile(marker, witness)
+
+    page.locator("#time-run").click()
+    page.locator("#fresh-confirm").wait_for()
+    page.locator("#fresh-cancel").click()
+    assert page.locator("#fresh-confirm").is_hidden()
+    assert (live()["run_id"], live()["head"]) == (old["run_id"], old["head"])
+    assert cluster_id() == old_cluster and os.path.samefile(marker, witness)
+    denied = page.request.post(endpoint, data={"run_id": old["run_id"], "confirm": "KEEP"})
+    assert not denied.ok and cluster_id() == old_cluster
+
+    posts = []
+    def observe(request):
+        if request.url == endpoint and request.method == "POST":
+            posts.append(request.post_data_json)
+    page.on("request", observe)
+    page.locator("#time-run").click()
+    with page.expect_response(lambda r: r.url == endpoint and r.request.method == "POST") as submitted:
+        page.locator("#fresh-replace").evaluate("(button) => { button.click(); button.click(); }")
+    assert submitted.value.ok, submitted.value.text()
+    assert posts == [{"confirm": "REPLACE", "run_id": old["run_id"]}], posts
+    duplicate = page.request.post(endpoint, data=posts[0])
+    assert duplicate.ok or duplicate.status in (400, 409, 503), duplicate.text()
+    page.locator("body.fresh-busy").wait_for(state="attached", timeout=10000)
+    page.locator("#fresh-steps li").first.wait_for()
+    page.reload()
+    page.wait_for_function("['running','complete'].includes(document.querySelector('#fresh-panel')?.dataset.state)")
+    status = until_status(lambda s: s["state"] in ("complete", "failed"))
+    assert status["state"] == "complete", status
+    assert len(status["steps"]) >= 3 and all(step["label"] and step["state"] == "complete"
+                                              for step in status["steps"]), status
+    page.wait_for_function("document.querySelector('#fresh-panel').dataset.state === 'complete'")
+    assert page.locator("#fresh-steps li").count() == len(status["steps"])
+    page.get_by_role("button", name="Pause simulation", exact=True).wait_for(timeout=30000)
+    fresh = live()
+    assert fresh["running"] and fresh["run_id"] != old["run_id"] and len(fresh["fleet"]) == 24
+    assert not os.path.samefile(marker, witness), "Previous journal directory marker was retained"
+    new_cluster = cluster_id()
+    assert new_cluster != old_cluster, "PostgreSQL reused the previous PGDATA"
+    with connect() as conn:
+        assert not conn.execute("SELECT 1 FROM readings WHERE id=%s", (old_reading,)).fetchone()
+        deadline = time.monotonic() + 20
+        while True:
+            sample = conn.execute("SELECT r.id, o.shadowed_seq FROM readings r JOIN shadow_outbox o "
+                                  "ON o.record_id=r.id WHERE o.shadowed_seq IS NOT NULL LIMIT 1").fetchone()
+            if sample:
+                break
+            assert time.monotonic() < deadline, "Replacement store never sealed a new fleet reading"
+            page.wait_for_timeout(100)
+    trace = page.request.post(url + "/api/trace", data={"table": "readings", "record_id": sample[0]})
+    assert any(op["seq"] == sample[1] for op in trace.json()), trace.text()
+    assert old_hash not in {op["hash"] for op in fresh["tail"]}
+    missing = page.request.post(url + "/api/trace", data={"table": "readings", "record_id": old_reading})
+    assert missing.status == 400 and old_reading in missing.json()["error"], missing.text()
+    receipt = page.request.post(url + "/api/verify", data={}).json()
+    assert receipt["chain_ok"] and receipt["divergences"] == [], receipt
+    late_duplicate = page.request.post(endpoint, data=posts[0])
+    assert not late_duplicate.ok or late_duplicate.json()["state"] == "complete", late_duplicate.text()
+    assert live()["run_id"] == fresh["run_id"] and cluster_id() == new_cluster
+
+    # Database creation is limited to the cluster inside this TemporaryDirectory.
+    # The guard must preserve the extra database, the journal and the presenter run.
+    with connect() as conn:
+        conn.execute("CREATE DATABASE rehearsal_keep_me")
+    try:
+        guarded = page.request.post(endpoint, data={"confirm": "REPLACE", "run_id": fresh["run_id"]})
+        if guarded.ok:
+            denied = until_status(lambda s: s["state"] != "running")
+            assert denied["state"] == "failed", denied
+        assert cluster_id() == new_cluster and live()["run_id"] == fresh["run_id"]
+        with connect() as conn:
+            assert conn.execute("SELECT 1 FROM pg_database WHERE datname='rehearsal_keep_me'").fetchone()
+            assert conn.execute("SELECT 1 FROM readings WHERE id=%s", (sample[0],)).fetchone()
+    finally:
+        with connect() as conn:
+            conn.execute("DROP DATABASE rehearsal_keep_me")
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fresh-stores-only", action="store_true", help="Run only the live store replacement rehearsal")
+    args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     with TemporaryDirectory() as tmp:
         env = {**os.environ, "PYTHONPATH":os.pathsep.join((str(root), os.getenv("PYTHONPATH","")))}
         env.pop("DATABASE_URL", None)
         env.pop("DEMO_DATABASE_URL", None)
+        env.pop("EDGESIM_JOURNAL", None)
         env["EDGESIM_PG_PORT"] = "55434"
         with open(Path(tmp) / "server.log", "w+") as log:
             server = subprocess.Popen([sys.executable, "-m", "demo", "--tick", ".6", "--port", "8792"],
@@ -196,13 +340,15 @@ def main():
                                                         args=["--no-sandbox"])
                     context = browser.new_context(viewport={"width":1440,"height":960}, reduced_motion="reduce")
                     page = context.new_page()
+                    if args.fresh_stores_only:
+                        rehearse_fresh_stores(page, url, Path(tmp))
+                        browser.close()
+                        print("PASS: browser physical store replacement, live samples, duplicate clicks and foreign database guard")
+                        return
                     rehearse(page, url)
                     page.set_viewport_size({"width":1440,"height":960})
                     rehearse_review(page, url, Path(tmp))
-                    last_cutoff = page.locator("#time-cutoff").text_content()
-                    page.locator("#time-run").click()
-                    page.wait_for_function("previous => document.querySelector('#time-cutoff').textContent !== previous && !document.querySelector('#time-run').disabled", arg=last_cutoff, timeout=120000)
-                    page.get_by_text("Measured this session · A9", exact=True).wait_for(timeout=120000)
+                    rehearse_fresh_stores(page, url, Path(tmp))
                     page.locator("#time-reconstruct").click()
                     assert page.locator("#time-new").text_content() == "325"
                     page.locator("#time-investigate").click()

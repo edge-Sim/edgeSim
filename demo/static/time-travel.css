@@ -26,3 +26,29 @@ body.booting #time-travel {display:none}
 .time-grid h3 small {display:inline-block;margin-left:.5em;font:10px var(--mono);letter-spacing:.08em;color:var(--muted)}
 
 #time-cache {margin-top:12px;color:var(--muted);font:12px var(--mono)}
+
+#fresh-panel{margin-top:22px;padding-top:18px;border-top:1px solid var(--line)}
+.fresh-heading{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.fresh-heading h3{font-size:16px;font-weight:570}
+#fresh-status,#fresh-confirm p,#fresh-error{margin:6px 0 0;line-height:1.5;font-size:14px;color:var(--muted)}
+#fresh-confirm{margin-top:15px;padding:14px 18px;border-left:2px solid var(--gold);background:#1c211f}
+#fresh-confirm strong{color:var(--ink)}
+#fresh-replace{border-color:#9b7564;color:#f1c3a8}
+#fresh-panel button:disabled{opacity:.55;cursor:default}
+#fresh-steps{display:grid;gap:6px;margin:14px 0 0;padding:0;list-style:none}
+#fresh-steps li{border-left:2px solid var(--line);padding:5px 10px;display:grid;grid-template-columns:1fr auto;gap:3px 15px;align-items:baseline}
+#fresh-steps strong{font-size:13px;font-weight:500}
+#fresh-steps span{color:var(--muted);font:11px var(--mono);text-transform:uppercase}
+#fresh-steps small{grid-column:1/-1;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+#fresh-steps li[data-state=complete]{border-color:var(--blue)}
+#fresh-steps li[data-state=running]{border-color:var(--gold)}
+#fresh-steps li[data-state=failed]{border-color:var(--red)}
+#fresh-error{color:#eba58e}
+#fresh-steps[hidden],#fresh-confirm[hidden],#fresh-error[hidden]{display:none}
+body.fresh-busy #time-travel,body.booting #time-travel:has(#fresh-panel:is([data-state=failed],[data-state=complete])){display:block}
+body.fresh-busy #time-travel>:not(#fresh-panel),body.booting #time-travel:has(#fresh-panel:is([data-state=failed],[data-state=complete]))>:not(#fresh-panel),body.fresh-busy :is(#boot-panel,#custody,#presenter-notes,#last-check){display:none}
+body.fresh-busy #fresh-panel{margin:0;border:0;padding:0}
+body.fresh-busy .intro-actions #stop-main{display:inline-block}
+
+body.stopping #time-travel,body.stopping #time-travel:has(#fresh-panel){display:none}
+body.fresh-busy .intro-actions #open-incident{display:none}

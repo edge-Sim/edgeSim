@@ -5,11 +5,31 @@ from pathlib import Path
 import secrets
 import socket
 import subprocess
+from tempfile import TemporaryDirectory
 
 import psycopg
 from psycopg.conninfo import make_conninfo
 
 from .terminal import isolated_process
+
+
+# Only a context which started this postgres instance may authorize deletion.
+_managed_clusters = {}
+
+
+def managed_cluster_dsn(cluster):
+    return _managed_clusters.get(Path(cluster).absolute())
+
+
+def pg_command(name, *args, **options):
+    try:
+        import pgserver
+    except ImportError:
+        raise SystemExit("Install requirements-local.txt or set DEMO_DATABASE_URL to your local demo database.")
+    binaries = Path(pgserver.__file__).parent / "pginstall" / "bin"
+    executable = binaries / (name + (".exe" if os.name == "nt" else ""))
+    return subprocess.run([str(executable), *map(str, args)], stdin=subprocess.DEVNULL,
+                          **isolated_process(), **options)
 
 
 def available_port():
@@ -20,26 +40,31 @@ def available_port():
 
 @contextmanager
 def local_database(root, *, temporary_port=False):
-    try:
-        import pgserver
-    except ImportError:
-        raise SystemExit("Install requirements-local.txt or set DEMO_DATABASE_URL to your local demo database.")
-    root = Path(root).resolve()
+    from .fresh_store import checked_path
+    root = checked_path(root)
     root.mkdir(mode=0o700, exist_ok=True)
-    cluster = root / "postgres"
-    password_file = root / "postgres.password"
-    binaries = Path(pgserver.__file__).parent / "pginstall" / "bin"
-    def command(name, *args, **options):
-        executable = binaries / (name + (".exe" if os.name == "nt" else ""))
-        return subprocess.run([str(executable), *map(str,args)], stdin=subprocess.DEVNULL, **isolated_process(), **options)
+    cluster = checked_path(root / "postgres")
+    password_file = checked_path(root / "postgres.password")
+    checked_path(root / "postgres.log")
+    checked_path(cluster / "PG_VERSION")
+    command = pg_command
 
     if not (cluster / "PG_VERSION").exists():
         if not password_file.exists():
             fd = os.open(password_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "w") as handle:
                 handle.write(secrets.token_urlsafe(32) + "\n")
-        command("initdb", "-D", cluster, "-U", "edgesim", "--pwfile", password_file,
-                "--auth=scram-sha-256", "--encoding=UTF8", "--no-locale", check=True, stdout=subprocess.DEVNULL)
+        if cluster.exists() and any(cluster.iterdir()):
+            raise ValueError("PostgreSQL directory is nonempty but has no PG_VERSION")
+        # Publish only a fully initialized cluster. An interrupted initdb leaves
+        # the final path absent so startup can be safely retried.
+        with TemporaryDirectory(prefix="pg-init-", dir=root) as staging:
+            candidate = Path(staging) / "data"
+            command("initdb", "-D", candidate, "-U", "edgesim", "--pwfile", password_file,
+                    "--auth=scram-sha-256", "--encoding=UTF8", "--no-locale", check=True, stdout=subprocess.DEVNULL)
+            if cluster.exists():
+                cluster.rmdir()
+            candidate.rename(cluster)
     password = password_file.read_text().strip()
     port = available_port() if temporary_port else int(os.environ.get("EDGESIM_PG_PORT","55432"))
     if not 1 <= port <= 65535:
@@ -76,7 +101,11 @@ def local_database(root, *, temporary_port=False):
         with psycopg.connect(admin_dsn, autocommit=True) as admin:
             if not admin.execute("SELECT 1 FROM pg_database WHERE datname='edgesim'").fetchone():
                 admin.execute("CREATE DATABASE edgesim")
-        yield make_conninfo(admin_dsn, dbname="edgesim")
+        dsn = make_conninfo(admin_dsn, dbname="edgesim")
+        if not running:
+            _managed_clusters[cluster] = dsn
+        yield dsn
     finally:
         if not running:
+            _managed_clusters.pop(cluster, None)
             command("pg_ctl","-D",cluster,"-m","fast","-w","stop",check=True)

@@ -1,7 +1,7 @@
 (() => {
   "use strict";
   const byId = id => document.getElementById(id);
-  let state, historical, refreshId = 0, preparingRun;
+  let state, historical, refreshId = 0, preparingRun, replacing = false;
   const clock = new Intl.DateTimeFormat("en-GB", {timeZone:"UTC",hour:"2-digit",minute:"2-digit",second:"2-digit"});
   function notify(message) {
     Guide.toast("Console", message);
@@ -19,10 +19,11 @@
     return result;
   }
   async function openView(mode, target) {
-    if (!state) return;
+    if (!state || replacing) return;
+    const run = state.run_id;
     return Investigate.open(mode, {state, api, stopServer, cue:Guide.cue, record:typeof target === "string" ? {id:target} : target,
       initialSeq:mode === "history" ? target : undefined, initialTime:mode === "temporal" ? target : undefined,
-      onRewind(data) {historical = data; render(); byId("operations").scrollIntoView();},
+      onRewind(data) {if (state?.run_id !== run) return; historical = data; render(); byId("operations").scrollIntoView();},
       onLive() {historical = null; render();}
     });
   }
@@ -34,6 +35,9 @@
     showShutdown();
   }
   function showShutdown() {
+    timeTravel.stop();
+    document.body.classList.remove("fresh-busy");
+    document.body.classList.add("stopping");
     let receipt = "";
     document.querySelectorAll("dialog[open]").forEach(dialog => dialog.close());
     document.body.classList.add("booting");
@@ -62,7 +66,26 @@
     monitor();
   }
   const ctx = {api, refresh, openView, notify, stopServer};
+  function setReplacing(active) {
+    replacing = active;
+    state = null;
+    historical = null;
+    preparingRun = null;
+    ++refreshId;
+    document.body.classList.toggle("fresh-busy", active);
+    document.body.classList.add("booting");
+    document.body.classList.remove("historical");
+    byId("boot-panel").hidden = active;
+    byId("boot-title").textContent = "Connecting to live stores";
+    byId("last-check").hidden = true;
+    byId("mode").textContent = active ? "Replacing stores" : "Connecting";
+    byId("clock").textContent = "— UTC";
+    byId("time-cache").textContent = "";
+    document.querySelectorAll("dialog[open]").forEach(dialog => dialog.close());
+  }
   function render() {
+    if (!state || replacing) return;
+    timeTravel.liveChanged();
     const error = state.writer_error || state.error;
     const display = historical || state;
     document.body.classList.toggle("historical", Boolean(historical));
@@ -104,16 +127,23 @@
     Deck.update(state);
   }
   async function refresh() {
+    if (replacing) return;
     const id = ++refreshId;
     const data = await api("state");
-    if (!stopping && id === refreshId) {state = data; render();}
+    if (!stopping && !replacing && id === refreshId && timeTravel.accepts(data.run_id)) {
+      if (state?.run_id !== data.run_id) historical = null;
+      state = data;
+      render();
+    }
   }
   async function poll() {
     if (stopping) return;
+    if (replacing) {setTimeout(poll, 450); return;}
     try {
       if (!state) {
         const boot = await api("startup");
         if (stopping) return;
+        if (replacing) {setTimeout(poll, 450); return;}
         if (boot.stopping) {stopping = true; showShutdown(); return;}
         byId("boot-title").textContent = boot.error || boot.stage;
         byId("boot-time").textContent = boot.elapsed + " s";
@@ -123,9 +153,14 @@
       }
       await refresh();
       if (stopping) return;
-      byId("boot-panel").hidden = true;
-      document.body.classList.remove("booting");
-    } catch (e) {if (stopping) return; byId("mode").textContent = "Connection interrupted"; notify(e.message);}
+      if (state && !replacing) {
+        byId("boot-panel").hidden = true;
+        document.body.classList.remove("booting");
+      }
+    } catch (e) {
+      if (stopping) return;
+      if (!replacing) {byId("mode").textContent = "Connection interrupted"; notify(e.message);}
+    }
     setTimeout(poll, 1200);
   }
   byId("boot-stop").onclick = async () => {
@@ -141,11 +176,11 @@
     catch(e) {notify(e.message);}
   };
   document.querySelector(".dialog-close").onclick = () => byId("investigation").close();
-  TimeTravel.init(api, openView);
+  const timeTravel = TimeTravel.init(api, openView, () => state?.run_id, setReplacing);
   Guide.init();
   Incident.init(api, Guide.cue);
   Evaluator.init(api);
   Deck.init(ctx);
   Walkthrough.init(ctx);
-  poll();
+  timeTravel.ready.finally(poll);
 })();

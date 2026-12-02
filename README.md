@@ -33,7 +33,7 @@ This README is written for independent evaluation. It separates:
 > timestamps, and snapshot hashes are run-specific and will differ on a fresh
 > run. The criteria and the method do not change.
 
-Open **What happened while Remote was offline?** to inspect the arrival-time and recovered source-time views of R-5. **Reconstruct this moment** holds the cutoff fixed. **Run on fresh stores** repeats the measurement on isolated stores. **Compare a live timestamp** and **Rewind the live fleet** query the presenter's journal. NEDB hydration makes objects available by ID. When the console opens, EdgeSim starts reading journal pages in the background, checking their sequence and previous-hash links, and recording arrival and source times in memory. The Time Travel panel shows the last prepared sequence. Compare reuses those pages and reads any remaining history through the sealed tip it captured when you selected the timestamp. This includes readings taken before the cutoff that reached the journal later. A9 independently exercises the native temporal queries. **Stop server** is available inside the timestamp dialog.
+Open **What happened while Remote was offline?** to inspect the arrival-time and recovered source-time views of R-5. **Reconstruct this moment** holds the cutoff fixed. **Run on fresh stores** replaces the live demo's history. In the default local launcher, confirm the replacement to stop the fleet and both stores, clear the dedicated journal and PostgreSQL data directories, and start a new fleet with 24 sealed device registrations. Each step remains visible in the panel with its outcome. **Evaluator review** runs A9 and the other acceptance checks on separate stores. **Compare a live timestamp** and **Rewind the live fleet** query the presenter's journal. NEDB hydration makes objects available by ID. When the console opens, EdgeSim starts reading journal pages in the background, checking their sequence and previous-hash links, and recording arrival and source times in memory. The Time Travel panel shows the last prepared sequence. Compare reuses those pages and reads any remaining history through the sealed tip it captured when you selected the timestamp. This includes readings taken before the cutoff that reached the journal later. A9 independently exercises the native temporal queries. **Stop server** is available inside the timestamp dialog.
 
 Rewind accepts an exact committed sequence. Select **View fleet at sequence** while it loads and the console opens that snapshot when it is ready. Both replay views show measured operations per second, remaining-time estimates and elapsed time. Rewind reads forward in pages of up to 256 operations and stops at the selected sequence. Completed pages can be opened while a longer replay continues. On warm stores with gaps in the native changefeed index, EdgeSim uses outbox sequence IDs to locate records in NEDB and checks each returned identity and journal link. Timestamp comparison examines the sealed tip so it can include late arrivals.
 
@@ -566,6 +566,16 @@ Additional rehearsals:
   stores and tests the full guided walkthrough, the isolated reveal,
   exports, mobile layout, and UI reset. Set `CHROMIUM_PATH` to use an
   existing Chromium executable.
+- **Time travel at scale.** With the same browser dependencies, run
+  `python -m scripts.scale_rehearsal`. It seals 150,000 synthetic R-5
+  readings, restarts from the native checkpoint and times the first and
+  repeat browser comparisons. At a cutoff before the readings arrived, it
+  checks that R-5 has no known pressure and that its recovered pressure is
+  161 kPa. It also opens the fleet at #1,668 and checks the displayed
+  snapshot's reading against PostgreSQL. Use `--readings` to change the size.
+  One Linux Chromium run on temporary memory-backed storage took 11.251 s
+  for the first comparison, 0.531 s on repeat and 0.113 s for prepared
+  rewind. [Recorded measurements](docs/review/scale-rehearsal.json).
 - **Shutdown:** `python -m scripts.shutdown_rehearsal` exercises a
   blocked MANIFEST replacement, orderly shutdown, abrupt exit, and
   verified recovery on disposable stores.

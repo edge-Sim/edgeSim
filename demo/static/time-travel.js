@@ -1,42 +1,22 @@
 window.TimeTravel = (() => {
   const get = id => document.getElementById("time-" + id);
+  const fresh = id => document.getElementById("fresh-" + id);
   const stamp = value => value.replace("T", " ").replace(/(?:Z|\+00:00)$/, " UTC");
-  function init(api, openView) {
-    let evidence, loading = false;
-    function show(result) {
-      const check = result.report?.criteria?.A9;
-      if (check?.verdict !== "PASS") throw Error("A verified partition reconstruction is unavailable. Inspect A9 in Evaluator review.");
-      evidence = check.evidence;
-      get("origin").textContent = result.origin === "session" ? "Measured this session · A9" : "Recorded rehearsal · A9";
-      get("cutoff").textContent = stamp(evidence.cutoff);
-      get("old").textContent = evidence.believed.pressure;
-      get("arrival").textContent = evidence.believed.alert_times.length + " R-5 alerts in the journal through #" + evidence.believed_seq + ". Last reading at " + stamp(evidence.believed.reading_time) + ".";
-      get("cover").hidden = false;
-      get("answer").hidden = true;
-      get("reconstruct").disabled = false;
-    }
-    async function load(fresh) {
-      if (loading) return;
-      loading = true;
-      get("run").disabled = true;
+
+  function init(api, openView, liveId, setReplacing) {
+    let evidence;
+    async function loadEvidence() {
       try {
-        let result = await api("review", fresh ? {} : undefined);
-        if (fresh || result.state === "running" || result.state === "cancelling") {
-          if (result.report) show(result);
-          get("reconstruct").disabled = true;
-          const id = result.run_id;
-          while (result.state === "running" || result.state === "cancelling") {
-            get("status").textContent = result.stage || "Running the partition and recovery on disposable stores…";
-            await new Promise(resolve => setTimeout(resolve, 500));
-            result = await api("review");
-            if (result.run_id !== id) throw Error("Another review started. Open Evaluator review to inspect it.");
-          }
-          if (result.state !== "complete") throw Error(result.error || "The rehearsal ended before completion.");
-        }
-        show(result);
-        get("status").textContent = "";
-      } catch (error) {get("status").textContent = error.message;}
-      finally {loading = false; get("run").disabled = false; get("reconstruct").disabled = !evidence;}
+        const result = await api("review");
+        const check = result.report?.criteria?.A9;
+        if (check?.verdict !== "PASS") throw Error("Open Evaluator review to run or inspect the A9 partition reconstruction.");
+        evidence = check.evidence;
+        get("origin").textContent = result.origin === "session" ? "Session rehearsal · separate stores · A9" : "Recorded rehearsal · A9";
+        get("cutoff").textContent = stamp(evidence.cutoff);
+        get("old").textContent = evidence.believed.pressure;
+        get("arrival").textContent = evidence.believed.alert_times.length + " R-5 alerts in the journal through #" + evidence.believed_seq + ". Last reading at " + stamp(evidence.believed.reading_time) + ".";
+        get("reconstruct").disabled = false;
+      } catch (error) { get("status").textContent = error.message; }
     }
     get("reconstruct").onclick = () => {
       const recovered = evidence.valid_as_of;
@@ -53,10 +33,125 @@ window.TimeTravel = (() => {
       get("status").textContent = "";
       get("reconstruct").focus({preventScroll:true});
     };
-    get("run").onclick = () => load(true);
     get("investigate").onclick = () => openView("temporal");
     get("history").onclick = () => openView("history");
-    load(false);
+
+    let current, confirmation, posting = false, timer, revision = 0, stepSignature, busy = false, stopped = false;
+    let submitIssue;
+    function controls() {
+      get("run").disabled = !current?.available || !liveId() || posting || busy || !!confirmation;
+      fresh("replace").disabled = posting || !confirmation || confirmation !== liveId();
+    }
+    function closeConfirm() {
+      confirmation = null;
+      fresh("confirm").hidden = true;
+      get("run").setAttribute("aria-expanded", "false");
+      controls();
+    }
+    function lock(value) {
+      if (value === busy) return;
+      busy = value;
+      setReplacing(value);
+    }
+    function message(text) {
+      fresh("error").textContent = text || "";
+      fresh("error").hidden = !text;
+    }
+    function reflect(job) {
+      if (stopped) return;
+      current = job;
+      fresh("panel").dataset.state = job.state;
+      if (job.state === "running") closeConfirm();
+      if (job.state === "complete" && job.run_id && job.run_id === liveId() && !busy) lock(true);
+      lock(job.state === "running");
+      if (submitIssue?.id === job.run_id && ["running","complete"].includes(job.state)) submitIssue = null;
+      message(job.error || submitIssue?.message);
+      const statuses = {
+        idle: "Replace the current fleet and its sealed history with newly initialized local stores.",
+        running: "Replacing the live PostgreSQL cluster and NEDB journal.",
+        complete: "Store replacement completed.",
+        failed: "Store replacement stopped."
+      };
+      fresh("status").textContent = job.available || job.state !== "idle" ? statuses[job.state] : job.reason || "Fresh stores are unavailable for this database.";
+      const steps = job.steps || [], signature = JSON.stringify(steps);
+      if (signature !== stepSignature) {
+        stepSignature = signature;
+        fresh("steps").replaceChildren(...steps.map(step => {
+          const li = document.createElement("li"), label = document.createElement("strong"), badge = document.createElement("span");
+          li.dataset.state = step.state;
+          label.textContent = step.label;
+          badge.textContent = step.state;
+          li.append(label,badge);
+          if (step.detail) {
+            const detail = document.createElement("small");
+            detail.textContent = step.detail;
+            li.append(detail);
+          }
+          return li;
+        }));
+        fresh("steps").hidden = steps.length === 0;
+      }
+      controls();
+    }
+    function schedule(delay) {
+      if (stopped) return;
+      clearTimeout(timer);
+      timer = setTimeout(check, delay);
+    }
+    async function check() {
+      const version = ++revision;
+      try {
+        const job = await api("fresh-stores");
+        if (revision === version) reflect(job);
+      } catch (error) {
+        if (revision === version) {current = null; controls(); message("Store status unavailable. " + error.message);}
+      } finally {
+        if (revision === version) schedule(busy ? 450 : 1500);
+      }
+    }
+    get("run").onclick = () => {
+      if (!current?.available || busy || !liveId()) return;
+      submitIssue = null;
+      message();
+      confirmation = liveId();
+      fresh("confirm").hidden = false;
+      get("run").setAttribute("aria-expanded","true");
+      controls();
+      fresh("cancel").focus({preventScroll:true});
+    };
+    fresh("cancel").onclick = () => { closeConfirm(); get("run").focus({preventScroll:true}); };
+    fresh("replace").onclick = async () => {
+      if (posting || !confirmation || !current?.available || confirmation !== liveId()) return;
+      const id = confirmation;
+      posting = true;
+      clearTimeout(timer);
+      ++revision;
+      closeConfirm();
+      lock(true);
+      fresh("status").textContent = "Submitting the replacement request…";
+      try {
+        reflect(await api("fresh-stores", {confirm:"REPLACE",run_id:id}));
+      } catch (error) {
+        submitIssue = {id, message:error.message};
+        message(error.message);
+        fresh("status").textContent = "Checking whether the replacement request was accepted…";
+      } finally {
+        posting = false;
+        controls();
+        schedule(0);
+      }
+    };
+    loadEvidence();
+    return {ready:check(), stop() {
+      stopped = true;
+      ++revision;
+      clearTimeout(timer);
+    }, accepts(run) {
+      return !busy && !(current?.state === "complete" && current.run_id === run);
+    }, liveChanged() {
+      if (confirmation && confirmation !== liveId()) closeConfirm();
+      controls();
+    }};
   }
   return {init};
 })();

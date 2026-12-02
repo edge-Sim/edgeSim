@@ -1,6 +1,7 @@
 """Exercise the normal HTTP server under a real journal replacement failure."""
 from contextlib import contextmanager
 import ctypes
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -102,7 +103,8 @@ def main():
                                 try:
                                     state = api("startup")
                                     stages.update((state["stage"], state["checkpoint"]))
-                                except OSError:
+                                except (OSError, IncompleteRead):
+                                    # The last poll can overlap the listener exiting.
                                     pass
                                 time.sleep(.05)
                             assert p.wait(timeout=2) == 0

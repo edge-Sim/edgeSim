@@ -1,0 +1,19 @@
+{
+  "runtime_commit": "11e4d112127bb9e48e3164691fb5f6238045ab1b",
+  "environment": "Linux x86_64, PostgreSQL 16.2, nedb-engine 30.10.90, Chromium, temporary stores on tmpfs",
+  "synthetic_readings": 150000,
+  "samples": 1,
+  "sealed_head": 150024,
+  "cutoff": "2026-12-02T22:40:55.447000Z",
+  "arrival_sequence": 24,
+  "known_pressure_kPa": null,
+  "recovered_pressure_kPa": 161,
+  "rewind_record": "scale-1",
+  "browser_seconds": {
+    "first_compare": 11.251,
+    "repeat_compare": 0.531,
+    "controlled_cutoff": 0.374,
+    "prepared_rewind": 0.113
+  },
+  "ready_seconds": 2.621
+}

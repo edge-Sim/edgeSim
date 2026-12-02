@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from . import console, temporal, readings
 from .journal import Journal
+from .fresh_run import FreshRun
 from .incident import Incident
 from .reset import prepare_directory, reset_demo, RESET_MARKER
 from .runtime_worker import Worker
@@ -27,7 +28,7 @@ STATIC = Path(__file__).with_name("static")
 
 
 class Runtime:
-    def __init__(self, path, tick, report, stop, store):
+    def __init__(self, path, tick, report, stop, store, fresh=False):
         self.path = Path(path).resolve()
         self.tick = tick
         self.store = store
@@ -42,6 +43,12 @@ class Runtime:
             self.journal = reset_demo(self.store, self.path)
         else:
             self.journal = Journal(self.path, self.store, report, stop)
+        if fresh:
+            report("Sealing device registrations in the new journal")
+            while not stop.is_set() and self.journal.drain(self.store):
+                pass
+            if not stop.is_set() and (self.journal.head != 24 or self.store.backlog()):
+                raise RuntimeError("Fresh-store seed did not seal exactly 24 device registrations")
         if stop.is_set():
             self.journal.close()
             raise InterruptedError("Stopped before starting fleet")
@@ -83,6 +90,9 @@ class Runtime:
         self.sim.stop()
         self.writer.join()
         self.journal.close()
+
+    def identity(self):
+        return self.run_id
 
     def progress(self):
         return {**self.comparison.progress, "cached_through":len(self.comparison.rows)}
@@ -170,6 +180,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.server.stop_requested.is_set() and path.startswith("/api/") and path != "/api/startup":
             self.json(503, {"error":self.server.stage})
             return
+        if path == "/api/fresh-stores":
+            self.json(200, self.server.fresh.status())
+            return
         if path == "/api/temporal/progress" and self.server.runtime is not None:
             self.json(200, self.server.runtime.progress())
             return
@@ -223,12 +236,29 @@ class Handler(BaseHTTPRequestHandler):
                 self.json(202, {"stopping": True})
             elif self.server.stop_requested.is_set():
                 self.json(503, {"error":self.server.stage})
+            elif self.path == "/api/fresh-stores":
+                with self.server.reset_lock:
+                    runtime = self.server.runtime
+                    job = self.server.fresh.status()
+                    duplicate = job["run_id"] == body.get("run_id") and job["state"] in ("running", "complete")
+                    live_id = runtime.identity() if runtime is not None and not duplicate else None
+                    receipt = self.server.fresh.start(body, live_id)
+                self.json(202, receipt)
+            elif self.server.fresh.status()["state"] == "running" and not self.path.startswith("/api/review"):
+                self.json(503, {"error": "Replacing live demo stores"})
             elif self.path.startswith("/api/incident/"):
                 self.json(200, self.server.incident.action(self.path[14:], body.get("case_id")))
             elif self.path == "/api/review":
                 self.json(202, self.server.review.start())
             elif self.path == "/api/review/cancel":
                 self.json(200, self.server.review.cancel(body.get("run_id")))
+            elif self.path == "/api/reset":
+                with self.server.reset_lock:
+                    runtime = self.server.runtime
+                    if runtime is None or self.server.fresh.state == "running":
+                        raise ValueError("Live stores are unavailable during replacement")
+                    result = runtime.action("reset", body)
+                self.json(200, result)
             elif self.server.runtime is None:
                 self.json(503, {"error": self.server.startup_error or self.server.stage})
             else:
@@ -257,7 +287,16 @@ def main(managed_database=False):
         server.stage = "Starting EdgeSim"
         server.startup_error = None
         server.runtime = None
-        worker = Worker()
+        server.reset_lock = threading.Lock()
+        owns_pg = managed_database and not (os.getenv("DEMO_DATABASE_URL") or os.getenv("DATABASE_URL"))
+        root = Path(".edgesim").absolute()
+        journal_path = Path(args.journal).absolute()
+        standard_paths = journal_path == root / "journal"
+        pg_services = ExitStack()
+        resources.callback(pg_services.close)
+        dsn = Store().dsn
+        worker_lock = threading.Lock()
+        worker = None
         server.review = Review()
         resources.callback(server.review.close)
         server.incident = Incident(stop)
@@ -270,17 +309,88 @@ def main(managed_database=False):
             phase = "shutdown" if stop.is_set() else "startup"
             print(f"[{phase} +{time.monotonic()-server.started:.1f}s] {message}", file=sys.stderr, flush=True)
 
+        def check_stop():
+            if stop.is_set():
+                raise InterruptedError("Launcher is stopping")
+
+        def start_pg():
+            nonlocal dsn
+            from .localdb import local_database
+            check_stop()
+            dsn = pg_services.enter_context(local_database(root))
+
+        def open_fleet(fresh=False):
+            nonlocal worker
+            with worker_lock:
+                check_stop()
+                worker = current = Worker()
+            runtime = current.manager.open_runtime(args.journal, args.tick, dsn, fresh)
+            with worker_lock:
+                check_stop()
+                server.runtime = runtime
+            return runtime
+
+        def close_fleet(event):
+            nonlocal worker
+            with worker_lock:
+                current, runtime = worker, server.runtime
+                worker = server.runtime = None
+            if current is not None:
+                current.close(runtime, args.journal, event)
+
+        def cluster_id():
+            with Store(dsn).connect() as conn:
+                return conn.execute("SELECT system_identifier FROM pg_control_system()").fetchone()["system_identifier"]
+
+        def replace(step, detail):
+            from .fresh_store import arm_reset, finish_reset, validate_reset
+            step("Check ownership of the live demo stores")
+            validate_reset(root, journal_path, dsn)
+            old_cluster = cluster_id()
+            detail(f"Original PostgreSQL cluster {old_cluster}")
+            check_stop()
+            step("Stop the fleet and close NEDB")
+            close_fleet(detail)
+            try:
+                check_stop()
+                arm_reset(root, journal_path, dsn)
+            except Exception:
+                # Validation can change while the worker is stopping.
+                if not stop.is_set():
+                    open_fleet()
+                raise
+            step("Stop the local PostgreSQL server")
+            pg_services.close()
+            finish_reset(root, journal_path, report=step, detail=detail)
+            check_stop()
+            step("Initialize and start a new PostgreSQL cluster")
+            start_pg()
+            new_cluster = cluster_id()
+            if new_cluster == old_cluster:
+                raise RuntimeError("PostgreSQL returned the original cluster identifier after replacement")
+            detail(f"New PostgreSQL cluster {new_cluster}")
+            step("Open the new NEDB journal and seal 24 device registrations")
+            runtime = open_fleet(fresh=True)
+            step("Check the restarted fleet")
+            status = runtime.status()
+            if not status["running"] or len(status["fleet"]) != 24 or status["head"] < 24:
+                raise RuntimeError("The new fleet failed its startup check")
+            detail(f"24 devices running · journal at #{status['head']} · run {status['run_id'][:8]}")
+
+        server.fresh = FreshRun(owns_pg and standard_paths,
+                                "" if owns_pg and standard_paths else
+                                "Physical replacement requires the launcher's local PostgreSQL and default demo journal.",
+                                replace)
+
         def boot():
             try:
-                if stop.is_set():
-                    return
-                if managed_database and not (os.getenv("DEMO_DATABASE_URL") or os.getenv("DATABASE_URL")):
-                    from .localdb import local_database
+                if owns_pg:
+                    if standard_paths:
+                        from .fresh_store import finish_reset
+                        finish_reset(root, journal_path)
                     report("Starting local PostgreSQL")
-                    os.environ["DEMO_DATABASE_URL"] = resources.enter_context(local_database(".edgesim"))
-                if stop.is_set():
-                    return
-                server.runtime = worker.manager.open_runtime(args.journal, args.tick, Store().dsn)
+                    start_pg()
+                open_fleet()
                 report("Console ready")
             except (Exception, SystemExit) as exc:
                 if stop.is_set():
@@ -296,10 +406,12 @@ def main(managed_database=False):
             next_update = time.monotonic() + 5
             while not server.stop_requested.is_set():
                 server.handle_request()
-                worker.report_stages(report)
+                with worker_lock:
+                    if worker is not None:
+                        worker.report_stages(server.fresh.detail if server.fresh.state == "running" else report)
                 if server.runtime is not None:
                     server.stage = "Console ready"
-                if server.runtime is None and not server.startup_error and time.monotonic() >= next_update:
+                if bootstrap.is_alive() and not server.startup_error and time.monotonic() >= next_update:
                     print(f"[startup +{time.monotonic()-server.started:.0f}s] {server.stage}", file=sys.stderr, flush=True)
                     next_update = time.monotonic() + 5
         except KeyboardInterrupt:
@@ -311,10 +423,13 @@ def main(managed_database=False):
             print(f"EdgeSim is stopping. Source: {reason}.", file=sys.stderr, flush=True)
             def close_stores():
                 try:
-                    worker.close(server.runtime, args.journal, report)
-                    bootstrap.join()
-                    report("Closing local database services")
-                    resources.close()
+                    try:
+                        close_fleet(report)
+                    finally:
+                        bootstrap.join()
+                        server.fresh.join()
+                        report("Closing local database services")
+                        resources.close()
                 finally:
                     finished.set()
 
