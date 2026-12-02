@@ -9,6 +9,9 @@ then change PostgreSQL directly — outside the application — and use
 verification and reconciliation to determine what changed, which record and
 field were affected, and what the sealed record says the value was.
 
+Tested on Linux and Windows, Mac yet to be confirmed.
+Feedback welcome. Issues welcome. Sloppy PR's not welcome.
+
 ## Quick-Start 
 
 ```sh
