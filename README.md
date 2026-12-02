@@ -105,6 +105,8 @@ The bundled run passed **12/12** on PostgreSQL 16.2 and native NEDB 30.10.90. Se
 
 **If you stop halfway through cleanup**, leave `.edgesim` in place. Start `python -m demo` again. The launcher reads the saved replacement intent and resumes the confirmed work. A dropped browser connection retries automatically. A successful restart ends with a new fleet and an advancing sealed head.
 
+**Measured shutdown during cleanup.** A Windows Server 2022 rehearsal suspended the cleanup worker during deletion of a 16,384-file fixture. **Stop server** returned in **1.00 s** and a console interrupt (Ctrl+Break) returned in **1.17 s**. After each interruption the next launch finished the replacement and brought up 24 devices. [Windows shutdown and restart log](https://github.com/interchained/EdgeSim/actions/runs/46995101506)
+
 **If the physical reset stops at the ownership check**, read the displayed reason. Physical replacement applies to the default launcher-managed directories. An additional database in the cluster blocks deletion. For an externally managed PostgreSQL instance, use a dedicated `edgesim` database, set `DEMO_DATABASE_URL`, and launch with `python -m demo.server`.
 
 ## Evaluation scope
