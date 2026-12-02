@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import secrets
+import socket
 import subprocess
 
 import psycopg
@@ -39,8 +40,31 @@ def local_database(root):
     if running:
         port = int((cluster / "postmaster.pid").read_text().splitlines()[3])
     else:
-        command("pg_ctl","-D",cluster,"-l",root / "postgres.log","-w","-o",
-                f"-c unix_socket_directories='' -h 127.0.0.1 -p {port}","start",check=True)
+        log = root / "postgres.log"
+        options = "-h 127.0.0.1"
+        if os.name != "nt":
+            options += " -c unix_socket_directories="
+        for attempt in range(2):
+            offset = log.stat().st_size if log.exists() else 0
+            started = command("pg_ctl", "-D", cluster, "-l", log, "-w", "-o",
+                              f"{options} -p {port}", "start")
+            if started.returncode == 0:
+                break
+            details = ""
+            if log.is_file():
+                with log.open("rb") as stream:
+                    stream.seek(max(offset, log.stat().st_size - 8192))
+                    details = stream.read().decode(errors="replace").strip()
+            # On Windows an excluded TCP port can fail with access denied.
+            # Retry only an implicit port and only for a diagnosed bind failure.
+            if (attempt == 0 and "EDGESIM_PG_PORT" not in os.environ
+                    and "could not bind" in details.lower()):
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                    probe.bind(("127.0.0.1", 0))
+                    port = probe.getsockname()[1]
+                continue
+            raise SystemExit(f"PostgreSQL startup failed on 127.0.0.1:{port}. Log: {log}\n"
+                             + (details or "PostgreSQL did not append a diagnostic to the log."))
     try:
         admin_dsn = make_conninfo(host="127.0.0.1",port=port,user="edgesim",password=password,dbname="postgres")
         with psycopg.connect(admin_dsn, autocommit=True) as admin:
