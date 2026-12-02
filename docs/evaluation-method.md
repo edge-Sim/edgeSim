@@ -196,8 +196,13 @@ and is reproduced in full, with per-criterion measurements, in
 [`docs/review/README.md`](review/README.md) and
 [`docs/review/acceptance.json`](review/acceptance.json).
 
-Summary of the recorded run (see the status box at the top of this
-document for environment and provenance):
+Summary of the recorded run. Provenance: Linux, Python 3.12.16,
+PostgreSQL 16.2, native NEDB 30.10.90; the run started at
+2026-12-02T21:35:54.441697+00:00 and took 5.372 seconds; runtime and
+runner SHA-256
+`769a3411d6221d27d10b4e49f0f462fd848167be3b58aa1d7b81a8525da84ab5`.
+The same provenance is summarised for evaluators in the
+[README](../README.md#for-evaluators):
 
 | ID | Result | One-line measured evidence |
 |---|---|---|

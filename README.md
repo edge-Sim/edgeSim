@@ -6,6 +6,26 @@ The demo runs 24 synthetic devices across Outpost, Factory and Remote. PostgreSQ
 
 ![Remote pressure before and after delayed readings arrived, shown at the same cutoff](docs/time-travel.png)
 
+## For evaluators
+
+The question this system answers is deliberately narrow: *if application records in PostgreSQL are changed outside the application, can a separately sealed NEDB journal detect the change, identify it precisely, and reconstruct what the records were — including for events that arrived late, after a network partition?* Everything in the repository is arranged so that question can be tested, not just asserted: both stores are real, the tamper is made by the evaluator, and the acceptance checks grade themselves against an independent PostgreSQL trigger the application does not control.
+
+Read in this order:
+
+1. **This README** — run the console, work the walkthrough, run the 12 checks yourself.
+2. **[Evaluation method](docs/evaluation-method.md)** — the claims register (C1–C12, each mapped to the acceptance criterion that can fail it), the system model, the trust and threat model, and how verification works.
+3. **[Acceptance evidence](docs/review/README.md)** — the bundled measurements by criterion, with the raw record in [acceptance.json](docs/review/acceptance.json).
+
+| Bundled evidence | Recorded value |
+|---|---|
+| Acceptance result | **12 of 12 passed (A1–A12)** |
+| Environment | Linux, Python 3.12.16, PostgreSQL 16.2, native NEDB 30.10.90 |
+| Recorded run | Started 2026-12-02T21:35:54Z, 5.372 s; runtime and runner SHA-256 `769a3411d6221d27d10b4e49f0f462fd848167be3b58aa1d7b81a8525da84ab5` |
+| Platform coverage | Windows desktop verified by the maintainer; Windows Server 2022 rehearsals linked under [Start the console](#start-the-console); macOS pending |
+| Data | Synthetic only; the console binds to loopback and makes no outbound requests |
+
+A fresh run will produce different record IDs, timestamps and sequence numbers from the bundled run. That is expected: cite the JSON exported from *your* run alongside any finding, and treat the bundled JSON as the record of its run only. Where this README and a run's JSON ever disagree, the JSON governs.
+
 ## Start the console
 
 **Tested on Windows and Linux.** The maintainer verified the Windows desktop demo. Automated rehearsals also exercise the browser against real PostgreSQL and native NEDB on Windows Server 2022 with Python 3.12. The bundled A1–A12 report records its own Linux environment. macOS verification is pending. [Windows rehearsal](https://github.com/interchained/EdgeSim/actions/runs/46993071079) · [Acceptance evidence](docs/review/README.md)
@@ -26,14 +46,18 @@ Activate the environment in your shell.
 | Windows PowerShell | `.\.venv\Scripts\Activate.ps1` |
 | Linux Bash | `source .venv/bin/activate` |
 
-Install the dependencies and start the launcher.
+Set the NEDB environment for this shell, install the dependencies and start the launcher.
 
 ```sh
+export NEDB_PORTAL_READS=1
+export NITRO_NEDB_HYDRATION=true
+export NEDB_FAST_FSYNC=1
+
 python -m pip install -r requirements-local.txt
 python -m demo
 ```
 
-Open the [local console](http://127.0.0.1:8787). Wait for **Console ready** and a moving journal head. The launcher provisions PostgreSQL under `.edgesim/postgres` and opens the journal at `.edgesim/journal`. Later launches reopen the same pair. Hydration is enabled by default. The standard installation needs no environment exports.
+Open the [local console](http://127.0.0.1:8787). Wait for **Console ready** and a moving journal head. The launcher provisions PostgreSQL under `.edgesim/postgres` and opens the journal at `.edgesim/journal`. Later launches reopen the same pair. Hydration is enabled by default; the exports above are the configuration the rehearsals run under, so keep them set in the shell that serves the demo.
 
 **Already have EdgeSim?** Stop the current launcher, activate your existing environment and pull the latest build.
 
@@ -109,11 +133,34 @@ The bundled run passed **12/12** on PostgreSQL 16.2 and native NEDB 30.10.90. Se
 
 **If the physical reset stops at the ownership check**, read the displayed reason. Physical replacement applies to the default launcher-managed directories. An additional database in the cluster blocks deletion. For an externally managed PostgreSQL instance, use a dedicated `edgesim` database, set `DEMO_DATABASE_URL`, and launch with `python -m demo.server`.
 
-## Evaluation scope
+## What the evidence establishes — and what it does not
 
-EdgeSim binds to loopback and uses synthetic data. The application shadows **devices, readings, alerts and operator actions**. Simulated devices use session-local signing keys. Undelivered source events live in simulator memory. The trust anchor is a separate journal directory on the same host. Production assurance requires additional evidence about the host, sensor authenticity, external anchoring, durable device queues and operating controls.
+Established by the bundled run, and reproducible by a fresh one:
 
-The local recovery path uses an exclusive, unencrypted loose-object journal. If your shell also serves another NEDB project, start EdgeSim in a shell with its default storage settings. The loader reports incompatible packed storage, shared-open or encryption settings before opening the journal.
+- The shadow is complete for the four tables it covers: mutation, outbox row and sealed operation agree in count and identity, measured independently (A1).
+- Direct PostgreSQL edits, deletions and backdating are each reported as exactly the divergences they are — record, field, both values, sealed sequence — and clean runs report none, even after partitions, kills and restarts (A2–A6).
+- The sealed history is itself tamper-evident, and it can rebuild an earlier state exactly, separate what was believed at a moment from what was true at that moment, and walk an incident's causal chain end to end (A7–A10).
+- Nothing generated at a partitioned site is lost or duplicated in the drain, and the whole exercise resets and repeats with the same verdicts (A11–A12).
+
+Not established, and not claimed:
+
+- **That any measurement was physically true.** A signed 480 mm/s reading is journaled as 480 mm/s. Signing identifies the simulation key that produced an event; verification proves the record was not altered after sealing. Neither authenticates a sensor.
+- **Protection against an attacker who holds both stores.** The journal is a separate directory on the same host, checked by its own chain. There is no replication, external anchoring or witness cosigning in this system, and a consistent rewrite of both stores is outside the model — see the threat model in the [evaluation method](docs/evaluation-method.md).
+- **Production readiness.** EdgeSim is a single-node demonstration on synthetic data. It asserts no compliance with any law, regulation or industry standard, and its scale figures are single-run browser measurements from a memory-backed rehearsal host — descriptive, not a benchmark.
+- **Durability of events that never arrived.** Undelivered source events live in simulator memory and are discarded if the process stops. Delivered and sealed state is what the recovery rehearsals cover.
+- **Anything about unshadowed data.** Only **devices, readings, alerts and operator actions** are shadowed. Tables outside that set are outside every claim here.
+
+## Scope, security and data handling
+
+EdgeSim binds to loopback and is an evaluation tool, not a hardened service: it has no multi-user access control and should not be exposed to a network. Database connection strings are supplied by the operator through environment variables and are never stored in the repository — point `DEMO_DATABASE_URL` and `EDGESIM_TEST_DSN` only at dedicated databases. Simulated devices use session-local signing keys. Production assurance would require additional evidence about the host, sensor authenticity, external anchoring, durable device queues and operating controls.
+
+The local recovery path uses an exclusive, unencrypted loose-object journal, so do not reuse this configuration for data that needs confidentiality. If your shell also serves another NEDB project, start EdgeSim in a shell with its default storage settings. The loader reports incompatible packed storage, shared-open or encryption settings before opening the journal.
+
+**Reproducibility notes.** The acceptance runner and the rehearsals provision their own disposable stores and remove them afterwards. When reporting test results, report the skip count with them: database tests skip when `EDGESIM_TEST_DSN` is absent, and a skipped test is not a passed test. The commands for every rehearsal — browser, scale, shutdown, recovery, terminal — are tabulated at the end of the [evaluation method](docs/evaluation-method.md#reproduce-a-review-finding).
+
+**Licensing in brief.** EdgeSim is under [BUSL-1.1](LICENSE) with the Interchained NEDB additional use grant: production use without a further licence only below the annual-revenue threshold stated in the licence, no managed/hosted offering, and a change date of 2030-09-11 after which the Apache License, Version 2.0 applies to EdgeSim's own source. That summary is not the licence; read `LICENSE` itself. Dependencies are inventoried in [Third-party components](THIRD_PARTY.md).
+
+**Terms used here.** *Sealed* — appended to the NEDB journal, flushed, and assigned a sequence number. *Valid time* — when an event was true at its source; *transaction time* — when the system learned of it; late events separate the two, which is what `VALID AS OF` exposes. *Custody* — where a source event sits before sealing: awaiting delivery, delivered and awaiting seal, or sealed. The full glossary and component map are in the [evaluation method](docs/evaluation-method.md).
 
 [Presenter runbook](RUNBOOK.md) · [License and NEDB additional use grant](LICENSE) · [Third-party components](THIRD_PARTY.md)
 
