@@ -36,4 +36,4 @@ With the local dependencies installed, open **Evaluator review → Run 12 checks
 python -m scripts.acceptance --output review-results.json
 ```
 
-Runtime and runner SHA-256: `769a3411d6221d27d10b4e49f0f462fd848167be3b58aa1d7b81a8525da84ab5`. The Chromium rehearsal also passed the isolated F-3 reveal, 18-step walkthrough, exports and mobile layout. Native Windows remains unverified for this build.
+Runtime and runner SHA-256: `769a3411d6221d27d10b4e49f0f462fd848167be3b58aa1d7b81a8525da84ab5`. The Chromium rehearsal also passed the isolated F-3 reveal, 18-step walkthrough, exports and mobile layout. The acceptance JSON above records the Linux run. The maintainer verified the local demo on Windows. The Windows Server 2022 browser rehearsal also exercised physical replacement, a delayed PostgreSQL shutdown, browser reconnection and sealing a new reading. [Windows execution log](https://github.com/interchained/EdgeSim/actions/runs/46993071079).
