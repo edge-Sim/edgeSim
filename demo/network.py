@@ -1,9 +1,10 @@
 """Reliable source buffers and a deterministic, simulated site link.
 
 Delivery means a committed business write plus its transactional outbox entry.
-Sealing into NEDB is a later stage, measured by the shadow writer.
+Each source retains its delivered envelope until the shadow writer publishes
+a durable receipt. Delivered envelopes are never resubmitted for transport.
 """
-from collections import Counter
+from collections import Counter, deque
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -46,10 +47,12 @@ def _seconds(when):
 
 
 class Network:
-    def __init__(self, device_sites: dict[str, str], *, seed=42):
+    def __init__(self, device_sites: dict[str, str], *, seed=42, sealed_through=None):
         self._sites = dict(device_sites)
         self._profile = {site: "normal" for site in device_sites.values()}
         self._queues = {device: [] for device in device_sites}
+        self._awaiting = {device: deque() for device in device_sites}
+        self._sealed_through = sealed_through
         self._counts = {site: Counter() for site in self._profile}
         self._seq = count()
         self._random = Random(seed)
@@ -143,6 +146,7 @@ class Network:
             return self._drain(members, _seconds(now), deliver, replay=True)
 
     def _drain(self, devices, now, deliver, *, replay):
+        self._release_sealed()
         ready = []
 
         def schedule_head(device):
@@ -168,22 +172,50 @@ class Network:
                 continue
             # The sink must commit before returning. A failed sink leaves
             # this exact source event at the head for the next flush.
-            deliver(deepcopy(item.event))
+            receipt_id = deliver(deepcopy(item.event))
+            if self._sealed_through is not None:
+                self._awaiting[device].append((receipt_id, item.event))
             heapq.heappop(queue)
             self._counts[site]["delivered"] += 1
             total += 1
             schedule_head(device)
         return total
 
+    def _release_sealed(self):
+        if self._sealed_through is None or not any(self._awaiting.values()):
+            return
+        boundary = self._sealed_through()
+        for device, copies in self._awaiting.items():
+            while copies and copies[0][0] <= boundary:
+                copies.popleft()
+                self._counts[self._sites[device]]["sealed"] += 1
+
+    def retained_events(self, site):
+        """Original envelopes held by these devices at this sampling point."""
+        with self._lock:
+            self._release_sealed()
+            copies = []
+            for device in self._members(site):
+                copies.extend(item.event for item in self._queues[device])
+                copies.extend(event for _, event in self._awaiting[device])
+            return deepcopy(copies)
+
     def stats(self):
         with self._lock:
-            return {
-                site: {
+            self._release_sealed()
+            result = {}
+            for site, counts in self._counts.items():
+                devices = self._members(site)
+                transport = sum(len(self._queues[d]) for d in devices)
+                awaiting = sum(len(self._awaiting[d]) for d in devices)
+                result[site] = {
                     "generated": counts["generated"],
                     "delivered": counts["delivered"],
-                    "queued": sum(len(self._queues[d]) for d in self._members(site)),
+                    "queued": transport + awaiting,
+                    "in_transit": transport,
+                    "awaiting_seal": awaiting,
+                    "sealed": counts["sealed"],
                     "retries": counts["retries"],
                     "profile": self._profile[site],
                 }
-                for site, counts in self._counts.items()
-            }
+            return result

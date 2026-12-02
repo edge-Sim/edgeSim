@@ -14,7 +14,9 @@ from uuid import uuid4
 
 from . import console, temporal, readings
 from .journal import Journal
+from .incident import Incident
 from .reset import prepare_directory, reset_demo
+from .review import Review
 from .simulation import Simulation
 from .store import Store
 from .terminal import stop_keys
@@ -44,7 +46,7 @@ class Runtime:
         self.run_id = uuid4().hex
         self.last_verify = None
         self.writer_error = None
-        self.sim = Simulation(self.store, tick_seconds=self.tick)
+        self.sim = Simulation(self.store, tick_seconds=self.tick, sealed_through=self.journal.sealed_outbox_id)
         self.shutdown = threading.Event()
         self.writer = threading.Thread(target=self.drain, name="shadow-writer", daemon=True)
         self.sim.start()
@@ -97,11 +99,14 @@ class Runtime:
             if op == "control":
                 return self.sim.control(**body)
             if op == "tamper":
-                return tamper(self.store, body["kind"])
+                applied = tamper(self.store, body["kind"])
+                self.last_verify = {**(self.last_verify or {}), "stale":True}
+                return applied
             if op == "verify":
                 result = verify(self.store, self.journal)
-                self.last_verify = {k: result.get(k) for k in ("chain_ok","head")}
-                self.last_verify["count"] = len(result.get("divergences") or [])
+                self.last_verify = {k: result.get(k) for k in ("verdict","chain_ok","head")}
+                diffs = result["divergences"]
+                self.last_verify["count"] = None if diffs is None else len(diffs)
                 return result
             if op == "history":
                 seq = int(body["seq"])
@@ -138,6 +143,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
+        if path == "/api/incident":
+            self.json(200, self.server.incident.status())
+            return
+        if path == "/api/review":
+            self.json(200, self.server.review.status())
+            return
         if path == "/api/startup":
             self.json(200, {"stage": self.server.stage, "error": self.server.startup_error,
                             "ready": self.server.runtime is not None,
@@ -179,6 +190,12 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/shutdown":
                 self.server.stop_requested.set()
                 self.json(202, {"stopping": True})
+            elif self.path.startswith("/api/incident/"):
+                self.json(200, self.server.incident.action(self.path[14:], body.get("case_id")))
+            elif self.path == "/api/review":
+                self.json(202, self.server.review.start())
+            elif self.path == "/api/review/cancel":
+                self.json(200, self.server.review.cancel(body.get("run_id")))
             elif self.server.runtime is None:
                 self.json(503, {"error": self.server.startup_error or self.server.stage})
             else:
@@ -205,6 +222,10 @@ def main(managed_database=False):
         server.startup_error = None
         server.runtime = None
         server.store = None
+        server.review = Review()
+        resources.callback(server.review.close)
+        server.incident = Incident(stop)
+        resources.callback(server.incident.close)
 
         def report(message):
             server.stage = message
@@ -242,6 +263,7 @@ def main(managed_database=False):
             pass
         finally:
             stop.set()
+            server.review.request_close()
             print("EdgeSim is stopping. Finishing the current database operation.", file=sys.stderr, flush=True)
             if server.store is not None:
                 server.store.cancel_waits()

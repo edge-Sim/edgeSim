@@ -24,3 +24,5 @@
 @container (max-width:649px){.tp-detail{flex-wrap:wrap}}
 @media(max-width:700px){.tp-detail{flex-wrap:wrap;gap:9px 17px}.tp-detail strong{width:100%;min-width:0}}
 @media(prefers-reduced-motion:reduce){.tp-hit{transition:none}}
+
+.tp-node.tp-mismatch .tp-value, .tp-node.tp-mismatch .tp-icon {color:#ffae97;fill:#ffae97;}

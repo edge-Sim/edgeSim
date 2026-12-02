@@ -1,7 +1,7 @@
 """PostgreSQL application writes and their provenance share one transaction."""
 import json
 import os
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
@@ -81,10 +81,17 @@ class Store:
             conn.execute(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
 
     @contextmanager
-    def transaction(self):
+    def transaction(self, connection=None):
+        with (self.connect() if connection is None else nullcontext(connection)) as conn:
+            with conn.transaction():
+                conn.execute("SELECT pg_advisory_xact_lock(%s)", (WRITE_LOCK,))
+                yield conn
+
+    def sealed_outbox_id(self):
         with self.connect() as conn:
-            conn.execute("SELECT pg_advisory_xact_lock(%s)", (WRITE_LOCK,))
-            yield conn
+            row = conn.execute("SELECT id FROM shadow_outbox WHERE shadowed_seq IS NOT NULL "
+                               "ORDER BY id DESC LIMIT 1").fetchone()
+            return row["id"] if row else 0
 
     def mutate(self, table, row, *, event_kind, caused_by, evidence=None, confidence=1.0,
                valid_time=None, op_kind="insert", conn=None):

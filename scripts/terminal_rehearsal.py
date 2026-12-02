@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import shlex
 import socket
-import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
@@ -20,7 +19,7 @@ def terminal(command, env):
     if os.name == "nt":
         # WinPTY's ConPTY backend delivers keyboard input to a real Windows console.
         from winpty import PtyProcess
-        child = PtyProcess.spawn(subprocess.list2cmdline(command), env=env)
+        child = PtyProcess.spawn(command, env=env)
         try:
             yield child.write, lambda: not child.isalive()
             if child.exitstatus != 0:

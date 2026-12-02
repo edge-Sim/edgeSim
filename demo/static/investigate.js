@@ -1,7 +1,7 @@
 (() => {
   "use strict";
 
-  const titles = {verify: "Journal verification", history: "Rewind and compare",
+  const titles = {verify: "Integrity report", history: "Rewind and compare",
     trace: "Causal trace", temporal: "Believed vs true"};
   const clock = new Intl.DateTimeFormat(undefined, {hour: "2-digit", minute: "2-digit",
     second: "2-digit", fractionalSecondDigits: 3, hour12: false});
@@ -42,24 +42,36 @@
 
   function verdict(data, body, ctx) {
     const differences = data.divergences;
-    body.append(group("iv-stats",
-      metric("Hash chain", data.chain_ok ? "Intact" : "Failed", data.chain_ok ? "iv-good" : "iv-bad"),
-      metric("Divergent records", differences == null ? "—" : differences.length,
-        differences?.length ? "iv-bad" : ""),
-      metric("Verified through", "#" + data.head, "iv-mono")));
-    if (!data.chain_ok) {
-      body.append(message("Journal integrity failed. Reconciliation requires a verified chain.", true));
-      return;
-    }
-    if (!differences.length) {
-      body.append(message("All four business tables match the journal at this sequence."));
-      return;
-    }
+    const clean = data.verdict === "match";
+    const title = !data.chain_ok ? "Journal integrity failed" : clean ? "PostgreSQL matches the journal" : "PostgreSQL reconciliation failed";
+    const explanation = !data.chain_ok ? "The evidence chain failed verification. The record comparison was skipped." :
+      clean ? "The sealed history agrees with the current state of all four shadowed tables." :
+      differences.length + (differences.length === 1 ? " record differs" : " records differ") +
+        " from the sealed history. NEDB’s hash chain is intact through #" + data.head + ".";
+    body.append(group("iv-finding " + (clean ? "iv-match" : "iv-mismatch"), el("h3", "iv-verdict", title), el("p", "", explanation)),
+      group("iv-stats", metric("NEDB hash chain", data.chain_ok ? "Intact" : "Failed", data.chain_ok ? "iv-good" : "iv-bad"),
+        metric("Divergent records", differences == null ? "Unchecked" : differences.length, differences?.length ? "iv-bad" : ""),
+        metric("Sequence examined", "#" + data.head, "iv-mono")));
+    Guide.verified(data);
+    if (!data.chain_ok || !differences?.length) return;
     for (const diff of differences) {
-      const card = el("section", "iv-card");
-      const head = group("iv-card-top", el("h3", "", pretty(diff.kind)),
-        el("span", "iv-chip", diff.table), el("span", "iv-seq", diff.seq == null ? "Unsealed" : "#" + diff.seq));
-      card.append(head, el("code", "iv-id", diff.record_id));
+      const card = el("section", "iv-card"), c = diff.context || {};
+      const reading = diff.table === "readings" && diff.fields.value && c.metric &&
+        Number.isFinite(diff.fields.value.postgres) && Number.isFinite(diff.fields.value.journal);
+      const ack = diff.table === "alerts" && diff.fields.ack_at;
+      const deleted = diff.kind === "unjournaled_deletion";
+      const device = c.device_id ? c.device_id + " " : "";
+      const heading = reading ? device + c.metric + " reading changed" : ack ? device + "acknowledgement time changed" :
+        deleted && diff.table === "alerts" ? device + "alert missing from PostgreSQL" : pretty(diff.kind);
+      card.append(group("iv-card-top", el("h3", "", heading), el("span", "iv-chip", diff.table),
+        el("span", "iv-seq", diff.seq == null ? "Unsealed" : "Sealed #" + diff.seq)));
+      if (reading) card.append(Incident.comparison(diff));
+      if (ack && c.raised_at && Date.parse(ack.postgres) < Date.parse(c.raised_at)) {
+        const early = (Date.parse(c.raised_at) - Date.parse(ack.postgres)) / 1000;
+        card.append(el("p", "iv-explanation", "PostgreSQL places the acknowledgement " + early +
+          " seconds before the alert was raised. The journal records the operator’s response at " + ack.journal + "."));
+      }
+      if (deleted && c.detail) card.append(el("p", "iv-explanation", "The journal retains the alert: " + c.detail + "."));
       const rows = Object.entries(diff.fields || {}).map(([key, pair]) => [key, pair.postgres, pair.journal]);
       if (!rows.length) {
         const deleted = diff.kind === "unjournaled_deletion";
@@ -73,7 +85,8 @@
         const row = tb.insertRow();
         row.append(el("th", "", key), el("td", "iv-pg", value(pg)), el("td", "iv-journal", value(nedb)));
       }
-      card.append(t);
+      if (!reading) card.append(t);
+      card.append(Incident.traceEvidence(diff));
       if (diff.seq != null) card.append(button("Trace record", () => open("trace",
         {...ctx, record: {id: diff.record_id, table: diff.table}})));
       body.append(card);
@@ -107,6 +120,7 @@
       list.append(item);
     }
     body.append(list);
+    return ops;
   }
 
   function projection(title, data, subtitle, siteOnly) {
@@ -159,7 +173,7 @@
     body.append(controls, output);
     let request = 0;
     let timer;
-    let current;
+    let current, announced = false;
     async function update() {
       const token = ++request;
       const n = Number(slider.value);
@@ -167,14 +181,20 @@
       show.disabled = true;
       try {
         const data = await ctx.api("history", {seq: n});
-        if (!active() || token !== request || n !== Number(slider.value)) return;
+        if (!active() || token !== request || n !== Number(slider.value)) return false;
         current = data;
         show.disabled = false;
         output.replaceChildren(group("iv-split",
           projection("Postgres", ctx.state, "Application snapshot · " + time(ctx.state.clock), false),
           projection("NEDB", data, "AS OF #" + n + (data.transaction_time ? " · " + time(data.transaction_time) : ""), false)));
+        if (!announced) {
+          announced = true;
+          ctx.cue("Earlier records reconstructed", "The NEDB column shows the fleet at #" + n + ". The PostgreSQL column shows the application snapshot from when you opened this view.");
+        }
+        return data;
       } catch (err) {
         if (active() && token === request) output.replaceChildren(message(err.message, true));
+        return false;
       }
     }
     slider.addEventListener("input", () => {
@@ -183,7 +203,7 @@
       clearTimeout(timer);
       timer = setTimeout(update, 120);
     });
-    update();
+    return update();
   }
 
   function cutoff(state) {
@@ -210,16 +230,21 @@
       result.replaceChildren(message("Reading the two time axes…"));
       try {
         const data = await ctx.api("temporal", {at: t.toISOString()});
-        if (!active() || token !== request) return;
+        if (!active() || token !== request) return false;
         result.replaceChildren(group("iv-split",
           projection("Believed at the time", data.believed, "Arrived by #" + data.seq, true),
           projection("True at the source", data.true, "Valid at " + time(data.at) + " · head #" + data.head, true)));
+        const alerts = side => side.alerts.filter(a => a.device_id === "R-5").length;
+        ctx.cue("Two views of the same instant", "R-5 alerts known at the time: " + alerts(data.believed) +
+          ". R-5 alerts recovered at source time: " + alerts(data.true) + ".");
+        return data;
       } catch (err) {
         if (active() && token === request) result.replaceChildren(message(err.message, true));
+        return false;
       }
     }
     body.append(group("iv-controls", label, button("Compare", compare)), result);
-    compare();
+    return compare();
   }
 
   async function open(mode, ctx) {
@@ -242,12 +267,18 @@
       if (!(mode in titles)) throw new Error("Unknown investigation mode");
       const data = await ctx.api(mode, mode === "trace" ?
         {record_id: ctx.record.id, table: ctx.record.table} : {});
-      if (!active()) return;
+      if (!active()) return false;
       progress.remove();
       if (mode === "verify") verdict(data, body, ctx);
-      else renderTrace(data, body, ctx.record);
+      else {
+        renderTrace(data, body, ctx.record);
+        if (data.length) ctx.cue("Causal trace resolved", data.length + " linked operations, from " +
+          pretty(data[0].event_kind) + " to " + pretty(data.at(-1).event_kind) + ".");
+      }
+      return data;
     } catch (err) {
       if (active()) progress.replaceWith(message(err.message, true));
+      return false;
     }
   }
 

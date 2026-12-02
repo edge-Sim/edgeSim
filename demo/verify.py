@@ -4,6 +4,7 @@ from hashlib import blake2b
 import psycopg
 from psycopg.rows import dict_row
 
+from .fleet import KINDS, bounds
 from .store import TABLES, canonical_json
 
 
@@ -35,8 +36,18 @@ def reconcile(snapshot, ops):
                 fields = {k: {"postgres": actual.get(k), "journal": expected.get(k)}
                           for k in sorted(actual.keys() | expected.keys())
                           if k not in expected or k not in actual or digest(actual[k]) != digest(expected[k])}
+            row = expected or actual
+            context = {k:row[k] for k in ("device_id","metric","unit","kind","raised_at","ack_by","detail")
+                       if k in row}
+            if table == "readings" and expected:
+                device = latest["devices"].get(row["device_id"])
+                device_kind = device["after_state"].get("kind") if device else None
+                if row["metric"] in KINDS.get(device_kind, ()):
+                    _, low, high = bounds(device_kind, row["metric"])
+                    context.update(range_min=low, range_max=high)
             divergences.append({"table": table, "record_id": key, "kind": kind,
-                                "seq": op["seq"] if op else None, "fields": fields})
+                                "seq": op["seq"] if op else None, "fields": fields, "context":context,
+                                "hash":op["hash"] if op else None})
     return divergences
 
 
@@ -49,10 +60,12 @@ def verify(store, journal):
             pass
         head = journal.head
         if not journal.verify():
-            return {"chain_ok": False, "head": head, "divergences": None}
+            return {"verdict":"chain_failed", "chain_ok":False, "head":head, "divergences":None}
         snapshot = store.snapshot(conn)
         ops = journal.ops(as_of=head)
-    return {"chain_ok": True, "head": head, "divergences": reconcile(snapshot, ops)}
+    diffs = reconcile(snapshot, ops)
+    return {"verdict":"mismatch" if diffs else "match", "chain_ok":True, "head":head,
+            "divergences":diffs, "table_rows":{table:len(rows) for table,rows in snapshot.items()}}
 
 
 # Fixed statements make each button repeatable without exposing an arbitrary SQL console.

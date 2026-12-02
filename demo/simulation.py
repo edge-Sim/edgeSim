@@ -14,7 +14,7 @@ def utc_now():
 
 
 class Simulation:
-    def __init__(self, store, tick_seconds=2, seed=42):
+    def __init__(self, store, tick_seconds=2, seed=42, *, sealed_through=None):
         if tick_seconds <= 0:
             raise ValueError("tick_seconds must be positive")
         self.store = store
@@ -23,7 +23,7 @@ class Simulation:
         rows = device_rows()
         self.sites = {r["id"]: r["site"] for r in rows}
         self.kinds = {r["id"]: r["kind"] for r in rows}
-        self.network = Network(self.sites, seed=seed)
+        self.network = Network(self.sites, seed=seed, sealed_through=sealed_through or store.sealed_outbox_id)
         self.identities = SourceIdentities(self.sites)
         self.tick_seconds = tick_seconds
         self.timeout = timedelta(seconds=3 * tick_seconds)
@@ -96,30 +96,36 @@ class Simulation:
             return "killed"
         return "fault" if device_id in self.faults else "online"
 
-    def _deliver(self, event):
+    def _deliver(self, event, connection):
         kind = event["kind"]
         device_id = event["device_id"]
         payload = event["payload"]
         when = event["valid_time"]
+        evidence = {"source_event_id": event["id"]}
         meta = dict(event_kind=kind, caused_by=event["caused_by"], valid_time=when,
-                    confidence=event["confidence"], evidence=event["evidence"])
+                    confidence=event["confidence"], evidence=evidence)
         if kind == "reading":
-            self.store.mutate("readings", {**payload, "received_time": self.clock}, **meta)
+            table, row = "readings", {**payload, "received_time": self.clock}
         elif kind == "pipeline_run":
-            proof = self.identities.verify(event)
-            meta["evidence"] = {"input_ids": event["evidence"], "source_signature": proof}
-            self.store.mutate("operator_actions",
-                              {"id": event["id"], "actor": device_id, "action": kind,
-                               "target_id": device_id, "at": when, "payload": payload}, **meta)
+            evidence.update(input_ids=event["evidence"], source_signature=self.identities.verify(event))
+            table, row = "operator_actions", {"id": event["id"], "actor": device_id, "action": kind,
+                                              "target_id": device_id, "at": when, "payload": payload}
         elif kind == "heartbeat":
-            self.store.mutate("devices", {"id": device_id, "last_seen": when},
-                              op_kind="update", **meta)
-            self.last_seen[device_id] = datetime.fromisoformat(when)
+            table, row = "devices", {"id": device_id, "last_seen": when}
+            meta["op_kind"] = "update"
         elif kind == "alert_raised":
-            self.store.mutate("alerts", payload, **meta)
-            self.faults.add(device_id)
+            table, row = "alerts", payload
+            evidence.update(event["evidence"])
         else:
             raise ValueError(f"unknown source event {kind!r}")
+        # One connection per delivery pass, one committed transaction per event.
+        with self.store.transaction(connection) as conn:
+            receipt_id = self.store.mutate(table, row, conn=conn, **meta)
+        if kind == "heartbeat":
+            self.last_seen[device_id] = datetime.fromisoformat(when)
+        elif kind == "alert_raised":
+            self.faults.add(device_id)
+        return receipt_id
 
     def _update_device_states(self, now):
         for device_id, site in self.sites.items():
@@ -141,7 +147,8 @@ class Simulation:
                 if event["kind"] == "pipeline_run":
                     for alert in evaluate_run(event):
                         self.network.submit(alert, now)
-            self.network.flush(now, self._deliver)
+            with self.store.connect() as conn:
+                self.network.flush(now, lambda event: self._deliver(event, conn))
             self._update_device_states(now)
 
     def _members(self, target):
@@ -169,7 +176,8 @@ class Simulation:
                     raise ValueError(f"{target} is connected")
                 cause = self.partition_actions[target]
                 self._action("partition_healed", target, now, actor, cause=cause)
-                count = self.network.heal(target, now, self._deliver)
+                with self.store.connect() as conn:
+                    count = self.network.heal(target, now, lambda event: self._deliver(event, conn))
                 self._action("queue_drained", target, now, "network", {"count": count}, cause)
                 self._update_device_states(now)
                 del self.partition_actions[target]
@@ -213,7 +221,10 @@ class Simulation:
                 self.fleet.configure(device_id, device["config"])
             else:
                 raise ValueError(f"unknown control {action!r}")
-            return self.status()
+            result = self.status()
+            if action == "heal":
+                result["replayed"] = count
+            return result
 
     def status(self):
         with self.lock:

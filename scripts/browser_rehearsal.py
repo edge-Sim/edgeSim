@@ -1,4 +1,5 @@
 """Exercise all 18 presenter controls against an isolated live EdgeSim instance."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -42,6 +43,13 @@ def rehearse(page, url):
             dialog.locator(".iv-stats").wait_for()
             scores = dialog.locator(".iv-stat strong").all_text_contents()
             assert scores[:2] == ["Intact", str({6: 0, 8: 3, 18: 4}[number])], scores
+            finding = "PostgreSQL matches the journal" if number == 6 else "PostgreSQL reconciliation failed"
+            assert dialog.locator(".iv-verdict").text_content() == finding
+            if number == 8:
+                assert dialog.locator(".proof-reading strong").all_text_contents() == ["18", "480"]
+                assert dialog.get_by_text("R-5 alert missing from PostgreSQL", exact=True).is_visible()
+                assert "60 seconds before" in dialog.locator(".iv-explanation").first.inner_text()
+                assert dialog.locator("#toast").is_visible()
         elif number == 9:
             dialog.locator(".iv-split").wait_for()
         elif number == 10:
@@ -63,6 +71,84 @@ def rehearse(page, url):
     page.get_by_role("button", name="Clear and reseed").click()
     page.get_by_text("Walkthrough · 1/18", exact=True).wait_for()
     assert not errors, errors
+
+
+def live_reveal(page, url):
+    page.get_by_role("button", name="Try the live reveal").click()
+    story = page.locator("#incident-dialog")
+    story.get_by_role("button", name="Capture a fault").click()
+    story.get_by_role("heading", name="F-3 tripped the vibration limit.").wait_for(timeout=90000)
+    assert story.locator(".proof-reading strong").inner_text() == "480"
+    story.get_by_role("button", name="Change PostgreSQL to 18 mm/s").click()
+    story.get_by_role("heading", name="The reading now looks normal.").wait_for()
+    assert story.locator(".proof-reading strong").inner_text() == "18"
+    edited = page.request.get(url + "/api/incident").json()
+    assert edited["head_before"] == edited["head_after_edit"] and edited["backlog"] == 0
+    story.get_by_role("button", name="Close live reveal").click()
+    page.reload()
+    page.get_by_role("button", name="Try the live reveal").click()
+    story.get_by_role("button", name="Reveal the original").click()
+    story.get_by_role("heading", name="The original reading was 480 mm/s.").wait_for()
+    assert story.locator(".proof-reading strong").all_text_contents() == ["18", "480"]
+    with page.expect_download() as download:
+        story.get_by_role("button", name="Save case evidence").click()
+    evidence = json.loads(download.value.path().read_bytes())
+    finding = evidence["verification"]["divergences"][0]
+    assert evidence["verification"]["verdict"] == "mismatch" and evidence["verification"]["chain_ok"]
+    assert finding["record_id"] == edited["reading_id"] and finding["seq"] and len(finding["hash"]) == 64
+    story.get_by_role("button", name="Close live reveal").click()
+
+
+def rehearse_review(page, url, directory):
+    page.get_by_role("button", name="Pause simulation", exact=True).click()
+    page.get_by_role("button", name="Resume simulation", exact=True).wait_for()
+    page.wait_for_function("document.querySelector('#backlog').textContent === '0'")
+    def live_snapshot():
+        state = page.request.get(url + "/api/state").json()
+        return {key:state[key] for key in ("run_id", "head", "tail", "fleet", "alerts", "events", "backlog")}
+    before = live_snapshot()
+    live_reveal(page, url)
+    assert before == live_snapshot(), "Live reveal changed the presenter stores"
+    page.get_by_role("button", name="Evaluator review", exact=True).click()
+    panel = page.locator("#review-dialog")
+    panel.get_by_text("Bundled rehearsal", exact=True).wait_for()
+    assert panel.get_by_role("group", name="Acceptance checks").get_by_role("button").count() == 12
+    for number in range(1, 13):
+        panel.locator(f"button[data-check=A{number}]").click()
+        panel.locator("#rv-detail .rv-verdict").get_by_text("PASS", exact=True).wait_for()
+    panel.get_by_role("button", name="Run 12 checks").click()
+    panel.get_by_role("button", name="Cancel run").click()
+    panel.get_by_text("Run cancelled.", exact=False).wait_for(timeout=60000)
+    panel.get_by_role("button", name="Run 12 checks").click()
+    panel.get_by_role("button", name="Cancel run").wait_for()
+    run = page.request.get(url + "/api/review").json()["run_id"]
+    # Retried requests and a second tab attach to the same executing run.
+    assert page.request.post(url + "/api/review", data={}).json()["run_id"] == run
+    page.reload()
+    page.get_by_role("button", name="Inspect recovery", exact=False).click()
+    panel.get_by_text("Measured in this session", exact=True).wait_for(timeout=180000)
+    assert panel.locator("#rv-score").inner_text() == "12 / 12"
+    assert panel.locator("#rv-detail .rv-sample").count() == 4
+    for label, extension in (("Download JSON","json"), ("Export report","html")):
+        with page.expect_download() as downloaded:
+            panel.get_by_role("button", name=label).click()
+        downloaded.value.save_as(directory / ("review." + extension))
+    artifact = json.loads((directory / "review.json").read_text(encoding="utf-8"))
+    status = page.request.get(url + "/api/review").json()
+    assert status["report"] == artifact and status["run_id"] == run
+    assert len(artifact["criteria"]) == 12 and all(c["verdict"] == "PASS" for c in artifact["criteria"].values())
+    assert before == live_snapshot(), "Review changed the paused presenter stores"
+    viewer = page.context.new_page()
+    try:
+        viewer.goto((directory / "review.html").as_uri())
+        assert viewer.locator("section").count() == 12
+        assert viewer.get_by_text("12 of 12 acceptance checks passed", exact=True).is_visible()
+        assert viewer.locator("script, [src], link").count() == 0
+    finally:
+        viewer.close()
+    page.set_viewport_size({"width":390,"height":844})
+    assert panel.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    panel.get_by_role("button", name="Close evaluator review").click()
 
 
 def main():
@@ -89,10 +175,13 @@ def main():
                 with sync_playwright() as playwright:
                     browser = playwright.chromium.launch(executable_path=os.getenv("CHROMIUM_PATH"),
                                                         args=["--no-sandbox"])
-                    page = browser.new_page(viewport={"width":1440,"height":960}, reduced_motion="reduce")
+                    context = browser.new_context(viewport={"width":1440,"height":960}, reduced_motion="reduce")
+                    page = context.new_page()
                     rehearse(page, url)
+                    page.set_viewport_size({"width":1440,"height":960})
+                    rehearse_review(page, url, Path(tmp))
                     browser.close()
-                print("PASS: 18 browser steps, 0/3/4 divergences, temporal split, mobile width and UI reset")
+                print("PASS: live F-3 reveal, SQL mismatch verdicts, 18-step guide, isolated 12-check review, exports and mobile layout")
             finally:
                 if server.poll() is None:
                     try:

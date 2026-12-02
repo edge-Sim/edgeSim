@@ -2,21 +2,37 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0b1119"><title>EdgeSim · Fleet operations</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/console.css"><link rel="stylesheet" href="/topology.css"><link rel="stylesheet" href="/fleet.css"><link rel="stylesheet" href="/deck.css"><link rel="stylesheet" href="/investigate.css">
-<script defer src="/topology.js"></script><script defer src="/investigate.js"></script><script defer src="/fleet.js"></script><script defer src="/deck.js"></script><script defer src="/rehearsal.js"></script><script defer src="/console.js"></script></head>
+<link rel="stylesheet" href="/console.css"><link rel="stylesheet" href="/review.css"><link rel="stylesheet" href="/topology.css"><link rel="stylesheet" href="/fleet.css"><link rel="stylesheet" href="/deck.css"><link rel="stylesheet" href="/investigate.css">
+<script defer src="/topology.js"></script><script defer src="/investigate.js"></script><script defer src="/fleet.js"></script><script defer src="/deck.js"></script><script defer src="/rehearsal.js"></script><script defer src="/incident.js"></script><script defer src="/guide.js"></script><script defer src="/review.js"></script><script defer src="/console.js"></script></head>
 <body class="booting"><header class="mast"><div class="mastinner"><a class="brand" href="#overview" aria-label="EdgeSim overview"><span class="brandmark" aria-hidden="true"></span>EdgeSim</a><span class="mastline"></span><span class="maker">INTERCHAINED</span><nav aria-label="Console sections"><a href="#overview">Overview</a><a href="#operations">Operations</a><a href="#evidence">Journal</a></nav><span id="clock">— UTC</span></div></header>
-<main><section id="overview" aria-labelledby="page-title"><div class="intro"><div><div class="kicker"><span class="hairline"></span> NEDB SHADOW WRITE</div><h1 id="page-title">Fleet operations</h1></div><div class="intro-actions"><span id="mode" class="status">Connecting</span><button id="pause">Pause simulation</button><button id="verify" class="gold-btn">Verify journal <span aria-hidden="true">↗</span></button></div></div>
+<main><section id="overview" aria-labelledby="page-title"><div class="intro"><div><div class="kicker"><span class="hairline"></span> NEDB SHADOW WRITE</div><h1 id="page-title">Fleet operations</h1></div><div class="intro-actions"><span id="mode" class="status">Connecting</span><button id="open-incident" class="gold-btn" aria-haspopup="dialog">Try the live reveal ↗</button><button id="open-review" aria-haspopup="dialog">Evaluator review</button><button id="pause">Pause simulation</button><button id="verify">Verify records <span aria-hidden="true">↗</span></button></div></div>
 <section id="boot-panel" class="panel boot-panel" aria-labelledby="boot-title">
 <div><div class="kicker">SYSTEM STARTUP</div><h2 id="boot-title" role="status">Connecting to EdgeSim</h2></div>
 <output id="boot-time" aria-label="Startup elapsed time">0 s</output>
 <progress id="boot-progress" aria-label="Startup in progress"></progress>
 <button type="button" id="boot-stop">Stop server</button></section>
+<p id="last-check" hidden></p>
 <div class="metrics"><div><span>Fleet availability</span><strong id="availability">—</strong><small>devices reporting</small></div><div><span>Open incidents</span><strong id="alert-count">—</strong><small>Postgres alert state</small></div><div><span>Journal head</span><strong id="seq">—</strong><small>sealed sequence</small></div><div><span>Outbox backlog</span><strong id="backlog">—</strong><small>awaiting shadow write</small></div></div>
 <div class="panel topology-panel"><div class="panelhead"><h2>Live data path</h2><span class="legend"><i></i> Application <i></i> Journal</span></div><div id="topology"></div></div>
-<div id="walkthrough" class="walkthrough"></div></section>
+<section id="custody" class="panel custody" aria-labelledby="custody-title">
+<div class="custody-heading"><div><span class="kicker">REMOTE</span><h2 id="custody-title">Event custody</h2></div><button id="inspect-custody" aria-haspopup="dialog">Inspect recovery ↗</button></div>
+<div class="custody-layout"><div class="custody-stat"><strong id="custody-produced">—</strong><span>Generated this session</span></div>
+<div><div id="custody-bar" class="rv-bar" aria-hidden="true"><i class="sealed"></i><i class="awaiting"></i><i class="transit"></i></div>
+<div class="custody-legend"><span class="sealed"><b id="custody-sealed">—</b> Sealed</span><span class="awaiting"><b id="custody-awaiting">—</b> Awaiting seal</span><span class="transit"><b id="custody-transit">—</b> Awaiting delivery</span></div></div></div></section>
+<div id="walkthrough" class="walkthrough"></div>
+<details id="presenter-notes"><summary>Presenter notes <span id="note-count"></span></summary><label><input type="checkbox" id="guide-toasts" checked> Show presenter toasts</label><ol id="note-list"></ol></details></section>
 <section id="operations" class="section"><div class="sectionheading"><div class="kicker">POSTGRES</div><h2>Fleet &amp; incidents</h2><button id="live" hidden>Return to live</button></div><div class="opsgrid"><div id="fleet" class="panel"></div><div id="incidents" class="panel"></div></div></section>
 <section class="section" id="controls"><div class="sectionheading"><h2>Control deck</h2></div><div id="deck" class="panel"></div></section>
 <section class="section" id="evidence"><div class="sectionheading"><div class="kicker gold">NEDB</div><h2>Journal activity</h2></div><div class="panel" id="tail"></div></section>
 <footer><span>INTERCHAINED LLC</span><span>EdgeSim · Local simulation</span></footer></main>
 <div id="toast" role="status" aria-live="polite"></div><dialog id="investigation"><button class="dialog-close" aria-label="Close investigation">Close ×</button><div id="invest-body"></div></dialog>
+<dialog id="incident-dialog" aria-labelledby="incident-title"><header class="story-head"><span>FACTORY / F-3</span><button id="incident-close" aria-label="Close live reveal">Close ×</button></header><div id="incident-content" aria-live="polite"></div><p id="incident-status" role="status"></p><footer class="story-footer"><span>Isolated live case · PostgreSQL + NEDB</span><button id="incident-end" hidden>End case</button></footer></dialog>
+<dialog id="review-dialog" aria-labelledby="review-title">
+<div class="rv-header"><div><span class="kicker">EDGESIM / ACCEPTANCE</span><h2 id="review-title">Evaluator review</h2></div><button class="rv-close" id="rv-close" aria-label="Close evaluator review">Close ×</button></div>
+<div class="rv-toolbar"><div class="rv-score" id="rv-score">—</div><div class="rv-metadata"><strong id="rv-origin">Loading evidence</strong><small id="rv-meta"></small></div><div class="rv-actions"><button id="rv-run" class="gold-btn">Run 12 checks</button><button id="rv-cancel" hidden>Cancel run</button></div></div>
+<p class="rv-instructions">Each run uses a disposable PostgreSQL cluster and an embedded NEDB journal.</p>
+<div class="rv-progress" id="rv-progress" hidden><span id="rv-status" role="status"></span><progress id="rv-count" max="12" aria-label="Checks completed"></progress></div>
+<div class="rv-layout"><div class="rv-checklist" id="rv-list" role="group" aria-label="Acceptance checks"></div><article class="rv-detail" id="rv-detail" aria-label="Selected check"></article></div>
+<div class="rv-footer"><span id="rv-build"></span><div><button id="rv-export" disabled>Export report</button><button id="rv-json" disabled>Download JSON</button></div></div>
+</dialog>
 </body></html>

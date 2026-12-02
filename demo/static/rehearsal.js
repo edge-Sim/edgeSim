@@ -3,6 +3,12 @@ window.Walkthrough = (() => {
   let ctx, host, progress, button, hint, edit, resume;
   let state = {}, step = 0, busy = false, runId;
   let baseline, faultAlert, readingId, priorAlerts, priorRemoteAlerts, generatedAtInjection, comparisonTime;
+  let baselineCount, changed, confirmed, viewerChange;
+  function found(result, edits) {
+    return result?.chain_ok && Object.entries(edits || {}).length > 0 && Object.entries(edits).every(([kind, id]) =>
+      result.divergences.some(d => d.record_id === id && (kind === "delete" ? d.kind === "unjournaled_deletion" :
+        Object.hasOwn(d.fields, kind === "reading" ? "value" : "ack_at"))));
+  }
   const control = (action, fields = {}) => ctx.api("control", {action, ...fields});
   const alerts = () => state.alerts || [];
   const remote = () => state.network?.Remote;
@@ -50,26 +56,40 @@ window.Walkthrough = (() => {
 
   const stages = [
     ...scenario,
-    {label: "Verify clean run", ready: freshRemote, wait: "Waiting for the buffered R-5 alert",
-      run: () => ctx.openView("verify")},
+    {label: "Verify starting records", ready: freshRemote, wait: "Waiting for the buffered R-5 alert",
+      run: async () => {
+        const r = await ctx.openView("verify");
+        if (!r?.chain_ok) return false;
+        baselineCount = r.divergences.length;
+        return true;
+      }},
     {label: "Apply all three direct SQL edits",
-      ready: () => state.verification?.chain_ok === true && state.verification.count === 0,
-      wait: "Requires a passing chain and zero divergences",
+      ready: () => baselineCount != null || state.verification?.verdict === "match",
+      wait: "Verify the starting records before applying the direct edits.",
       run: async () => {
         const result = await ctx.api("tamper", {kind: "all"});
-        readingId = result.changed.reading;
+        changed = result.changed;
+        readingId = changed.reading;
       }},
-    {label: "Verify three edits", run: () => ctx.openView("verify")},
+    {label: "Verify three edits", run: async () => {
+      const r = await ctx.openView("verify");
+      confirmed = changed ? found(r, changed) : r?.chain_ok && r.divergences.length === 3;
+      if (r && !confirmed) ctx.notify("The comparison has not identified all three edits for this incident.");
+      return confirmed;
+    }},
     {label: "Rewind before F-3 fault",
-      ready: () => state.verification?.chain_ok === true && state.verification.count === 3,
+      ready: () => confirmed || state.verification?.chain_ok === true && state.verification.count === 3,
       wait: "Requires a passing chain and three divergences",
       run: () => ctx.openView("history", baseline)},
     {label: "Trace F-3 reading", run: () => ctx.openView("trace", readingId)},
     {label: "Compare Remote at partition time", run: () => ctx.openView("temporal", comparisonTime)},
     ...scenario.map(stage => ({...stage, label: `Viewer setup · ${stage.label}`})),
     {label: "Apply selected direct SQL edit", choose: true, ready: freshRemote,
-      wait: "Waiting for the viewer’s R-5 alert", run: () => ctx.api("tamper", {kind: edit.value})},
-    {label: "Verify viewer’s edit", run: () => ctx.openView("verify")}
+      wait: "Waiting for the viewer’s R-5 alert", run: async () => {viewerChange = (await ctx.api("tamper", {kind: edit.value})).changed;}},
+    {label: "Verify viewer’s edit", run: async () => {
+      const r = await ctx.openView("verify");
+      return viewerChange ? found(r, viewerChange) : Boolean(r?.chain_ok && r.divergences.length);
+    }}
   ];
 
   function render() {
@@ -93,7 +113,7 @@ window.Walkthrough = (() => {
       else if (state.partitions?.some(p => p === "Factory" || p === "F-3")) wait = "Heal the F-3 link in the control deck.";
     }
     hint.textContent = error || (!current ? "Use Reset demo for a fresh run." :
-      !ready && wait ? wait : fault ? fault.detail : "");
+      !ready && wait ? wait : fault ? fault.detail : step === 0 ? "Start with a sensor reading. Follow its record through a network outage and a direct database edit." : step === 6 && baselineCount ? baselineCount + " existing differences recorded in the baseline." : "");
   }
 
   async function next() {
@@ -168,7 +188,7 @@ window.Walkthrough = (() => {
     try {
       sessionStorage.setItem("edgesim.walkthrough", JSON.stringify({runId,step,baseline,faultAlert,
         readingId,priorAlerts:[...(priorAlerts || [])],priorRemoteAlerts:[...(priorRemoteAlerts || [])],
-        generatedAtInjection,comparisonTime}));
+        generatedAtInjection,comparisonTime,baselineCount,changed,confirmed,viewerChange}));
     } catch { /* Storage is optional on restricted browsers. */ }
   }
 
@@ -179,7 +199,7 @@ window.Walkthrough = (() => {
       let saved;
       try { saved = JSON.parse(sessionStorage.getItem("edgesim.walkthrough")); } catch {}
       if (!runId || saved?.runId !== runId) saved = {};
-      ({baseline,faultAlert,readingId,generatedAtInjection,comparisonTime} = saved || {});
+      ({baseline,faultAlert,readingId,generatedAtInjection,comparisonTime,baselineCount,changed,confirmed,viewerChange} = saved || {});
       step = Number.isInteger(saved?.step) && saved.step >= 0 && saved.step <= stages.length ? saved.step : 0;
       priorAlerts = new Set(saved?.priorAlerts);
       priorRemoteAlerts = new Set(saved?.priorRemoteAlerts);
@@ -192,7 +212,7 @@ window.Walkthrough = (() => {
       if (fault?.state === "acked") {
         step++;
         save();
-        ctx.notify("F-3 acknowledged. Next in the walkthrough: Partition Remote.");
+
       }
     }
     render();

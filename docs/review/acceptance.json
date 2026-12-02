@@ -1,13 +1,18 @@
 {
-  "at": "2026-12-02T20:38:59.523171+00:00",
+  "at": "2026-12-02T21:35:54.441697+00:00",
+  "finished_at": "2026-12-02T21:35:59.813238+00:00",
+  "elapsed_seconds": 5.372,
   "platform": "Linux",
   "python": "3.12.16",
   "postgres": "16.2",
   "nedb_engine": "30.10.90",
+  "source_sha256": "769a3411d6221d27d10b4e49f0f462fd848167be3b58aa1d7b81a8525da84ab5",
   "criteria": {
     "A1": {
       "verdict": "PASS",
       "evidence": {
+        "run": 1,
+        "passed": true,
         "columns": [
           "business mutations",
           "outbox",
@@ -35,18 +40,117 @@
             8
           ]
         },
-        "exact_identity_mapping": true
+        "exact_identity_mapping": true,
+        "runs": [
+          {
+            "run": 1,
+            "passed": true,
+            "columns": [
+              "business mutations",
+              "outbox",
+              "NEDB"
+            ],
+            "counts": {
+              "devices": [
+                107,
+                107,
+                107
+              ],
+              "readings": [
+                96,
+                96,
+                96
+              ],
+              "alerts": [
+                3,
+                3,
+                3
+              ],
+              "operator_actions": [
+                8,
+                8,
+                8
+              ]
+            },
+            "exact_identity_mapping": true
+          },
+          {
+            "run": 2,
+            "passed": true,
+            "columns": [
+              "business mutations",
+              "outbox",
+              "NEDB"
+            ],
+            "counts": {
+              "devices": [
+                107,
+                107,
+                107
+              ],
+              "readings": [
+                96,
+                96,
+                96
+              ],
+              "alerts": [
+                3,
+                3,
+                3
+              ],
+              "operator_actions": [
+                8,
+                8,
+                8
+              ]
+            },
+            "exact_identity_mapping": true
+          },
+          {
+            "run": 3,
+            "passed": true,
+            "columns": [
+              "business mutations",
+              "outbox",
+              "NEDB"
+            ],
+            "counts": {
+              "devices": [
+                107,
+                107,
+                107
+              ],
+              "readings": [
+                96,
+                96,
+                96
+              ],
+              "alerts": [
+                3,
+                3,
+                3
+              ],
+              "operator_actions": [
+                8,
+                8,
+                8
+              ]
+            },
+            "exact_identity_mapping": true
+          }
+        ]
       }
     },
     "A2": {
       "verdict": "PASS",
       "evidence": {
+        "verdict": "mismatch",
         "chain_ok": true,
         "head": 238,
         "divergences": [
           {
             "table": "readings",
-            "record_id": "reading/F-3/d889537380244653a92632b6e33e15c9/20261202T203845809521Z/1/vibration",
+            "record_id": "reading/F-3/1ec8fa44208140eda326c04751ecc6ed/20261202T213541404930Z/1/vibration",
             "kind": "changed",
             "seq": 53,
             "fields": {
@@ -54,57 +158,102 @@
                 "postgres": 18.0,
                 "journal": 480.0
               }
-            }
+            },
+            "context": {
+              "device_id": "F-3",
+              "metric": "vibration",
+              "unit": "mm/s",
+              "range_min": 0,
+              "range_max": 25
+            },
+            "hash": "58234d77586785285c71525850a041f1b79a7d7a131224394f995e325c7bbb05"
           }
-        ]
+        ],
+        "table_rows": {
+          "devices": 24,
+          "readings": 96,
+          "alerts": 2,
+          "operator_actions": 8
+        }
       }
     },
     "A3": {
       "verdict": "PASS",
       "evidence": {
+        "verdict": "mismatch",
         "chain_ok": true,
         "head": 214,
         "divergences": [
           {
             "table": "alerts",
-            "record_id": "alert-reading/R-5/fdd810ecdd324cc4a4b3c47ddbd713c7/20261202T203854776075Z/3/pressure",
+            "record_id": "alert-reading/R-5/910ad675a8284ec2b39f3569e60c4dc1/20261202T213549229029Z/3/pressure",
             "kind": "unjournaled_deletion",
             "seq": 203,
-            "fields": {}
+            "fields": {},
+            "context": {
+              "device_id": "R-5",
+              "kind": "threshold",
+              "raised_at": "2026-12-02T21:35:49.229029Z",
+              "ack_by": null,
+              "detail": "pressure 325 kPa above 300 kPa"
+            },
+            "hash": "c6e6288ab373197f8c7160bcc937489a50142f4f9130340be8df273ade949c4f"
           }
-        ]
+        ],
+        "table_rows": {
+          "devices": 24,
+          "readings": 96,
+          "alerts": 1,
+          "operator_actions": 8
+        }
       }
     },
     "A4": {
       "verdict": "PASS",
       "evidence": {
+        "verdict": "mismatch",
         "chain_ok": true,
         "head": 214,
         "divergences": [
           {
             "table": "alerts",
-            "record_id": "alert-reading/F-3/29d4b5a2ecd34349a9d040f90af805fc/20261202T203852463235Z/1/vibration",
+            "record_id": "alert-reading/F-3/0f41ab8e88694133879ce7686c254603/20261202T213545000485Z/1/vibration",
             "kind": "changed",
             "seq": 117,
             "fields": {
               "ack_at": {
-                "postgres": "2026-12-02T20:37:52.463235Z",
-                "journal": "2026-12-02T20:39:07.087229Z"
+                "postgres": "2026-12-02T21:34:45.000485Z",
+                "journal": "2026-12-02T21:35:59.236047Z"
               }
-            }
+            },
+            "context": {
+              "device_id": "F-3",
+              "kind": "impossible_value",
+              "raised_at": "2026-12-02T21:35:45.000485Z",
+              "ack_by": "presenter",
+              "detail": "vibration 480 mm/s outside [0, 25] mm/s"
+            },
+            "hash": "e803775d8f527553055c8c84f9675481fa980e94f9bd758f13c6f11630c4b4c9"
           }
-        ]
+        ],
+        "table_rows": {
+          "devices": 24,
+          "readings": 96,
+          "alerts": 2,
+          "operator_actions": 8
+        }
       }
     },
     "A5": {
       "verdict": "PASS",
       "evidence": {
+        "verdict": "mismatch",
         "chain_ok": true,
         "head": 238,
         "divergences": [
           {
             "table": "readings",
-            "record_id": "reading/F-3/d889537380244653a92632b6e33e15c9/20261202T203845809521Z/1/vibration",
+            "record_id": "reading/F-3/1ec8fa44208140eda326c04751ecc6ed/20261202T213541404930Z/1/vibration",
             "kind": "changed",
             "seq": 53,
             "fields": {
@@ -112,50 +261,101 @@
                 "postgres": 18.0,
                 "journal": 480.0
               }
-            }
+            },
+            "context": {
+              "device_id": "F-3",
+              "metric": "vibration",
+              "unit": "mm/s",
+              "range_min": 0,
+              "range_max": 25
+            },
+            "hash": "58234d77586785285c71525850a041f1b79a7d7a131224394f995e325c7bbb05"
           },
           {
             "table": "alerts",
-            "record_id": "alert-reading/F-3/d889537380244653a92632b6e33e15c9/20261202T203845809521Z/1/vibration",
+            "record_id": "alert-reading/F-3/1ec8fa44208140eda326c04751ecc6ed/20261202T213541404930Z/1/vibration",
             "kind": "changed",
             "seq": 117,
             "fields": {
               "ack_at": {
-                "postgres": "2026-12-02T20:37:45.809521Z",
-                "journal": "2026-12-02T20:39:00.595547Z"
+                "postgres": "2026-12-02T21:34:41.404930Z",
+                "journal": "2026-12-02T21:35:55.734859Z"
               }
-            }
+            },
+            "context": {
+              "device_id": "F-3",
+              "kind": "impossible_value",
+              "raised_at": "2026-12-02T21:35:41.404930Z",
+              "ack_by": "presenter",
+              "detail": "vibration 480 mm/s outside [0, 25] mm/s"
+            },
+            "hash": "f5493425a4d0630b8b197ecc8e035b6784672af616cd01e3d038dac4e67d1ce2"
           },
           {
             "table": "alerts",
-            "record_id": "alert-reading/R-5/d889537380244653a92632b6e33e15c9/20261202T203850809521Z/3/pressure",
+            "record_id": "alert-reading/R-5/1ec8fa44208140eda326c04751ecc6ed/20261202T213546404930Z/3/pressure",
             "kind": "unjournaled_deletion",
             "seq": 203,
-            "fields": {}
+            "fields": {},
+            "context": {
+              "device_id": "R-5",
+              "kind": "threshold",
+              "raised_at": "2026-12-02T21:35:46.404930Z",
+              "ack_by": null,
+              "detail": "pressure 325 kPa above 300 kPa"
+            },
+            "hash": "ab9607132c48d9773fcf73b64330af98293d3f08a63f9eace85156223ba12787"
           }
-        ]
+        ],
+        "table_rows": {
+          "devices": 24,
+          "readings": 96,
+          "alerts": 1,
+          "operator_actions": 8
+        }
       }
     },
     "A6": {
       "verdict": "PASS",
       "evidence": {
         "after_heal": {
+          "verdict": "match",
           "chain_ok": true,
           "head": 214,
-          "divergences": []
+          "divergences": [],
+          "table_rows": {
+            "devices": 24,
+            "readings": 96,
+            "alerts": 2,
+            "operator_actions": 8
+          }
         },
         "separate_app_processes": [
           {
-            "pid": 477,
+            "pid": 185,
+            "verdict": "match",
             "chain_ok": true,
             "head": 238,
-            "divergences": []
+            "divergences": [],
+            "table_rows": {
+              "devices": 24,
+              "readings": 96,
+              "alerts": 2,
+              "operator_actions": 8
+            }
           },
           {
-            "pid": 552,
+            "pid": 264,
+            "verdict": "match",
             "chain_ok": true,
             "head": 238,
-            "divergences": []
+            "divergences": [],
+            "table_rows": {
+              "devices": 24,
+              "readings": 96,
+              "alerts": 2,
+              "operator_actions": 8
+            }
           }
         ]
       }
@@ -174,8 +374,8 @@
       "evidence": {
         "mid_seq": 121,
         "later_head": 214,
-        "pg_sha256": "b172a648bce9bb154e052d69cc80352fe4db09f1f5135c9e4c946efacc21b107",
-        "replay_sha256": "b172a648bce9bb154e052d69cc80352fe4db09f1f5135c9e4c946efacc21b107",
+        "pg_sha256": "a139137661d1a3f9f381a2da1249e804c203c4fef6d5a8edd7ebaaaabab78a0f",
+        "replay_sha256": "a139137661d1a3f9f381a2da1249e804c203c4fef6d5a8edd7ebaaaabab78a0f",
         "rows": {
           "devices": 24,
           "readings": 41,
@@ -187,20 +387,20 @@
     "A9": {
       "verdict": "PASS",
       "evidence": {
-        "cutoff": "2026-12-02T20:39:01.903230+00:00",
+        "cutoff": "2026-12-02T21:35:55.960834+00:00",
         "believed_seq": 166,
         "believed": {
           "dark": 8,
-          "reading_time": "2026-12-02T20:38:45.809521Z",
+          "reading_time": "2026-12-02T21:35:41.404930Z",
           "pressure": 161.31,
           "alert_times": []
         },
         "valid_as_of": {
           "dark": 0,
-          "reading_time": "2026-12-02T20:38:50.809521Z",
+          "reading_time": "2026-12-02T21:35:46.404930Z",
           "pressure": 325.0,
           "alert_times": [
-            "2026-12-02T20:38:50.809521Z"
+            "2026-12-02T21:35:46.404930Z"
           ]
         }
       }
@@ -217,75 +417,311 @@
         {
           "seq": 53,
           "event_kind": "reading",
-          "record_id": "reading/F-3/d889537380244653a92632b6e33e15c9/20261202T203845809521Z/1/vibration",
+          "record_id": "reading/F-3/1ec8fa44208140eda326c04751ecc6ed/20261202T213541404930Z/1/vibration",
           "caused_by": "F-3"
         },
         {
           "seq": 55,
           "event_kind": "pipeline_run",
-          "record_id": "run/F-3/d889537380244653a92632b6e33e15c9/20261202T203845809521Z/1",
+          "record_id": "run/F-3/1ec8fa44208140eda326c04751ecc6ed/20261202T213541404930Z/1",
           "caused_by": "F-3"
         },
         {
           "seq": 56,
           "event_kind": "alert_raised",
-          "record_id": "alert-reading/F-3/d889537380244653a92632b6e33e15c9/20261202T203845809521Z/1/vibration",
-          "caused_by": "run/F-3/d889537380244653a92632b6e33e15c9/20261202T203845809521Z/1"
+          "record_id": "alert-reading/F-3/1ec8fa44208140eda326c04751ecc6ed/20261202T213541404930Z/1/vibration",
+          "caused_by": "run/F-3/1ec8fa44208140eda326c04751ecc6ed/20261202T213541404930Z/1"
         },
         {
           "seq": 116,
           "event_kind": "operator_action",
-          "record_id": "action-ad7bb6ec0da1475e987ad467e871ffbd",
-          "caused_by": "alert-reading/F-3/d889537380244653a92632b6e33e15c9/20261202T203845809521Z/1/vibration"
+          "record_id": "action-90c2539f178c4fa7afdc47d6f51f051c",
+          "caused_by": "alert-reading/F-3/1ec8fa44208140eda326c04751ecc6ed/20261202T213541404930Z/1/vibration"
         },
         {
           "seq": 117,
           "event_kind": "alert_acked",
-          "record_id": "alert-reading/F-3/d889537380244653a92632b6e33e15c9/20261202T203845809521Z/1/vibration",
-          "caused_by": "action-ad7bb6ec0da1475e987ad467e871ffbd"
+          "record_id": "alert-reading/F-3/1ec8fa44208140eda326c04751ecc6ed/20261202T213541404930Z/1/vibration",
+          "caused_by": "action-90c2539f178c4fa7afdc47d6f51f051c"
         }
       ]
     },
     "A11": {
-      "verdict": "FAIL",
+      "verdict": "PASS",
       "evidence": {
         "samples": [
           {
-            "stage": "partitioned",
+            "stage": "Partitioned",
+            "seq": 166,
             "generated": 68,
             "sealed": 22,
             "source_queued": 46,
+            "in_transit": 46,
             "committed_awaiting_seal": 0,
-            "literal_check": true
+            "literal_check": true,
+            "exact_source_identities": true,
+            "passed": true
           },
           {
-            "stage": "heal returned, before drainer",
+            "stage": "Link restored",
+            "seq": 166,
             "generated": 68,
             "sealed": 22,
-            "source_queued": 0,
+            "source_queued": 46,
+            "in_transit": 0,
             "committed_awaiting_seal": 46,
-            "literal_check": false
+            "literal_check": true,
+            "exact_source_identities": true,
+            "passed": true
           },
           {
-            "stage": "partially drained",
+            "stage": "Partial seal",
+            "seq": 178,
             "generated": 68,
             "sealed": 33,
-            "source_queued": 0,
+            "source_queued": 35,
+            "in_transit": 0,
             "committed_awaiting_seal": 35,
-            "literal_check": false
+            "literal_check": true,
+            "exact_source_identities": true,
+            "passed": true
           },
           {
-            "stage": "fully drained",
+            "stage": "Fully sealed",
+            "seq": 214,
             "generated": 68,
             "sealed": 68,
             "source_queued": 0,
+            "in_transit": 0,
             "committed_awaiting_seal": 0,
-            "literal_check": true
+            "literal_check": true,
+            "exact_source_identities": true,
+            "passed": true
+          }
+        ],
+        "single_op_checks": [
+          {
+            "seq": 179,
+            "sealed": 34,
+            "source_queued": 34,
+            "passed": true
+          },
+          {
+            "seq": 180,
+            "sealed": 35,
+            "source_queued": 33,
+            "passed": true
+          },
+          {
+            "seq": 181,
+            "sealed": 36,
+            "source_queued": 32,
+            "passed": true
+          },
+          {
+            "seq": 182,
+            "sealed": 37,
+            "source_queued": 31,
+            "passed": true
+          },
+          {
+            "seq": 183,
+            "sealed": 38,
+            "source_queued": 30,
+            "passed": true
+          },
+          {
+            "seq": 184,
+            "sealed": 39,
+            "source_queued": 29,
+            "passed": true
+          },
+          {
+            "seq": 185,
+            "sealed": 40,
+            "source_queued": 28,
+            "passed": true
+          },
+          {
+            "seq": 186,
+            "sealed": 41,
+            "source_queued": 27,
+            "passed": true
+          },
+          {
+            "seq": 187,
+            "sealed": 42,
+            "source_queued": 26,
+            "passed": true
+          },
+          {
+            "seq": 188,
+            "sealed": 43,
+            "source_queued": 25,
+            "passed": true
+          },
+          {
+            "seq": 189,
+            "sealed": 44,
+            "source_queued": 24,
+            "passed": true
+          },
+          {
+            "seq": 190,
+            "sealed": 45,
+            "source_queued": 23,
+            "passed": true
+          },
+          {
+            "seq": 191,
+            "sealed": 46,
+            "source_queued": 22,
+            "passed": true
+          },
+          {
+            "seq": 192,
+            "sealed": 47,
+            "source_queued": 21,
+            "passed": true
+          },
+          {
+            "seq": 193,
+            "sealed": 48,
+            "source_queued": 20,
+            "passed": true
+          },
+          {
+            "seq": 194,
+            "sealed": 49,
+            "source_queued": 19,
+            "passed": true
+          },
+          {
+            "seq": 195,
+            "sealed": 50,
+            "source_queued": 18,
+            "passed": true
+          },
+          {
+            "seq": 196,
+            "sealed": 51,
+            "source_queued": 17,
+            "passed": true
+          },
+          {
+            "seq": 197,
+            "sealed": 52,
+            "source_queued": 16,
+            "passed": true
+          },
+          {
+            "seq": 198,
+            "sealed": 53,
+            "source_queued": 15,
+            "passed": true
+          },
+          {
+            "seq": 199,
+            "sealed": 54,
+            "source_queued": 14,
+            "passed": true
+          },
+          {
+            "seq": 200,
+            "sealed": 55,
+            "source_queued": 13,
+            "passed": true
+          },
+          {
+            "seq": 201,
+            "sealed": 56,
+            "source_queued": 12,
+            "passed": true
+          },
+          {
+            "seq": 202,
+            "sealed": 57,
+            "source_queued": 11,
+            "passed": true
+          },
+          {
+            "seq": 203,
+            "sealed": 58,
+            "source_queued": 10,
+            "passed": true
+          },
+          {
+            "seq": 204,
+            "sealed": 59,
+            "source_queued": 9,
+            "passed": true
+          },
+          {
+            "seq": 205,
+            "sealed": 60,
+            "source_queued": 8,
+            "passed": true
+          },
+          {
+            "seq": 206,
+            "sealed": 61,
+            "source_queued": 7,
+            "passed": true
+          },
+          {
+            "seq": 207,
+            "sealed": 62,
+            "source_queued": 6,
+            "passed": true
+          },
+          {
+            "seq": 208,
+            "sealed": 63,
+            "source_queued": 5,
+            "passed": true
+          },
+          {
+            "seq": 209,
+            "sealed": 64,
+            "source_queued": 4,
+            "passed": true
+          },
+          {
+            "seq": 210,
+            "sealed": 65,
+            "source_queued": 3,
+            "passed": true
+          },
+          {
+            "seq": 211,
+            "sealed": 66,
+            "source_queued": 2,
+            "passed": true
+          },
+          {
+            "seq": 212,
+            "sealed": 67,
+            "source_queued": 1,
+            "passed": true
+          },
+          {
+            "seq": 213,
+            "sealed": 68,
+            "source_queued": 0,
+            "passed": true
+          },
+          {
+            "seq": 214,
+            "sealed": 68,
+            "source_queued": 0,
+            "passed": true
           }
         ],
         "replayed": 46,
         "identities_and_multiplicities_match": true,
-        "source_time_order": true
+        "source_time_order": true,
+        "source_ids_sha256": "7c11ee753e7ba63b226da3b75443569067b60e7b353fa84112216e86b40fef17",
+        "replayed_ids_sha256": "7c11ee753e7ba63b226da3b75443569067b60e7b353fa84112216e86b40fef17"
       }
     },
     "A12": {

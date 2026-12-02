@@ -48,6 +48,7 @@ class VerifyAcceptance(unittest.TestCase):
         tamper(self.store, kind)
         result = verify(self.store, self.journal)
         self.assertTrue(result["chain_ok"])
+        self.assertEqual(result["verdict"], "mismatch")
         self.assertTrue(all(d["seq"] is not None for d in result["divergences"]))
         return result["divergences"]
 
@@ -89,5 +90,8 @@ class VerifyAcceptance(unittest.TestCase):
         mutated = original.replace(b"mm/s", b"cm/s", 1)
         self.assertNotEqual(mutated, original)
         obj.write_bytes(mutated)
+        result = verify(self.store, shadow)
+        self.assertEqual(result["verdict"], "chain_failed")
+        self.assertIsNone(result["divergences"])
         self.assertFalse(shadow.verify())
         self.assertTrue(self.journal.verify())

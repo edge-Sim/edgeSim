@@ -1,12 +1,10 @@
 (() => {
   "use strict";
   const byId = id => document.getElementById(id);
-  let state, historical, timer, refreshId = 0;
+  let state, historical, refreshId = 0;
   const clock = new Intl.DateTimeFormat("en-GB", {timeZone:"UTC",hour:"2-digit",minute:"2-digit",second:"2-digit"});
   function notify(message) {
-    byId("toast").textContent = message;
-    clearTimeout(timer);
-    timer = setTimeout(() => byId("toast").textContent = "", 7000);
+    Guide.toast("Console", message);
   }
   async function api(op, body) {
     const response = await fetch("/api/" + op, body === undefined ? {} : {
@@ -16,11 +14,13 @@
       const issue = await response.json().catch(() => ({}));
       throw Error(issue.error || response.statusText);
     }
-    return response.json();
+    const result = await response.json();
+    if (body !== undefined) Guide.action(op, body, result);
+    return result;
   }
   async function openView(mode, target) {
     if (!state) return;
-    return Investigate.open(mode, {state, api, record:typeof target === "string" ? {id:target} : target,
+    return Investigate.open(mode, {state, api, cue:Guide.cue, record:typeof target === "string" ? {id:target} : target,
       initialSeq:mode === "history" ? target : undefined, initialTime:mode === "temporal" ? target : undefined,
       onRewind(data) {historical = data; render(); byId("operations").scrollIntoView();},
       onLive() {historical = null; render();}
@@ -46,7 +46,18 @@
     byId("backlog").textContent = state.backlog.toLocaleString();
     byId("pause").textContent = state.running ? "Pause simulation" : "Resume simulation";
     byId("live").hidden = !historical;
+    const last = state.verification, summary = byId("last-check");
+    summary.hidden = !last;
+    if (last) {
+      summary.dataset.tone = last.stale ? "stale" : last.verdict;
+      summary.textContent = last.stale ? "Direct SQL committed · Verify records to compare the change." :
+        last.verdict === "chain_failed" ? "Journal integrity failed · reconciliation unavailable." :
+        last.verdict === "mismatch" ? "Last comparison failed · " + last.count + " divergent records at #" + last.head :
+        "Records matched at #" + last.head;
+    }
+    Guide.observe(state);
     Topology.update(state);
+    Evaluator.custody(state.network.Remote);
     Walkthrough.update(state);
     FleetView.update(display, {...ctx,state,historical:Boolean(historical)});
     Deck.update(state);
@@ -86,6 +97,9 @@
     catch(e) {notify(e.message);}
   };
   document.querySelector(".dialog-close").onclick = () => byId("investigation").close();
+  Guide.init();
+  Incident.init(api, Guide.cue);
+  Evaluator.init(api);
   Deck.init(ctx);
   Walkthrough.init(ctx);
   poll();

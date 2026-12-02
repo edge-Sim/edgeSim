@@ -74,17 +74,18 @@
     if (sites.includes(name)) {
       const n = net[name] || {};
       return [["Devices", state.fleet ? number(fleet.filter(d => d.site === name).length) : "—"],
-              ["Buffered", number(n.queued)], ["Delivered", number(n.delivered)], ["Link profile", n.profile || "—"]];
+              ["Awaiting delivery", number(n.in_transit)], ["Awaiting seal", number(n.awaiting_seal)], ["Sealed", number(n.sealed)], ["Link profile", n.profile || "—"]];
     }
     if (name === "Network") {
       const sum = key => sites.every(s => Number.isFinite(net[s]?.[key])) ? number(sites.reduce((n,s) => n+net[s][key],0)) : "—";
-      return [["Delivered", sum("delivered")], ["Buffered", sum("queued")], ["Retries", sum("retries")]];
+      return [["Delivered", sum("delivered")], ["Awaiting delivery", sum("in_transit")], ["Retries", sum("retries")]];
     }
     if (name === "Application") return [["Capture", "Transactional outbox"], ["Simulation", state.running == null ? "—" : state.running ? "Running":"Stopped"], ["Error",state.error || "—"]];
     if (name === "Postgres") return [["Registered devices", state.fleet ? number(fleet.length) : "—"], ["Outbox backlog", number(state.backlog)], ["Shadow writer error",state.writer_error || "—"]];
     if (name === "NEDB") return [["Head sequence", number(state.head)], ["Latest op hash", state.tail?.[0]?.hash?.slice(0,16) || "—"], ["Outbox backlog", number(state.backlog)]];
-    return [["Chain", !check ? "Awaiting verification" : check.chain_ok == null ? "Unavailable" : check.chain_ok ? "Pass" : "Fail"],
-            ["Divergences", number(check?.count)], ["Verified sequence", number(check?.head)]];
+    if (check?.stale) return [["Comparison", "SQL edited · verify again"]];
+    return [["NEDB chain", !check ? "Awaiting verification" : check.chain_ok == null ? "Unavailable" : check.chain_ok ? "Pass" : "Fail"],
+            ["PostgreSQL comparison", !check ? "Awaiting run" : check.chain_ok === false ? "Unavailable" : check.count ? "Failed" : "Matched"], ["Divergences", number(check?.count)], ["Verified sequence", number(check?.head)]];
   }
 
   function subtitle(name) {
@@ -100,6 +101,8 @@
     if (name === "NEDB") return state.head == null ? "—" : 'SEQ '+number(state.head);
     const check = state.verification;
     if (!check) return "AWAITING RUN";
+    if (check.stale) return "VERIFY AGAIN";
+    if (check.verdict === "match") return "RECORDS MATCH";
     return check.chain_ok === false ? "CHAIN FAILED" : check.chain_ok === true ? number(check.count)+' DIVERGED' : "UNAVAILABLE";
   }
 
@@ -108,6 +111,7 @@
       const name = node.dataset.node;
       node.querySelector(".tp-value").textContent = subtitle(name);
       node.setAttribute("aria-pressed", String(name === selected));
+      node.classList.toggle("tp-mismatch", name === "Verify" && !state.verification?.stale && ["mismatch","chain_failed"].includes(state.verification?.verdict));
       node.classList.toggle("tp-cut", !!state.partitions?.includes(name));
     });
     details.replaceChildren();

@@ -72,6 +72,7 @@ class Journal:
                 self._remember(op)
         else:
             self._restore_tail(report)
+        self._published = (self._seq, tuple(self._tail_ids))
 
     def _restore_tail(self, report):
         tip = self._core.tip_collection("journal")
@@ -112,7 +113,12 @@ class Journal:
 
     @property
     def head(self):
-        return self._seq
+        return self._published[0]
+
+    def sealed_outbox_id(self):
+        """An ordered receipt for source events. Native puts can precede this boundary."""
+        keys = self._published[1]
+        return keys[-1] if keys else 0
 
     def _append(self, raw):
         entry = {k: v for k, v in raw.items() if k != "shadowed_seq"}
@@ -176,6 +182,7 @@ class Journal:
                 expected = json.loads(self._core.get("journal", key))["_hash"]
                 if index_path(self.path, "journal", key).read_text() != expected:
                     raise RuntimeError(f"NEDB failed to persist index for outbox {key}")
+            self._published = (self._seq, tuple(self._tail_ids))
             marker.unlink()
             store.mark_shadowed_batch(marks)
             return len(marks)
@@ -212,9 +219,13 @@ class Journal:
         return sorted((_operation(json.loads(s)) for s in self._core.query(query)),
                       key=lambda row: row["seq"])
 
+    def verify_native(self):
+        with self._writer:
+            return self._core.verify()
+
     def verify(self):
         with self._writer:
-            if not self._core.verify():
+            if not self.verify_native():
                 return False
             # Native verify() checks every content address. Independently fold
             # the ordered addresses using this release's running-head formula.
@@ -240,10 +251,10 @@ class Journal:
         if not limit:
             return []
         if limit > self._tail_ids.maxlen:
-            return self.ops()[-limit:][::-1]
+            return self.ops(as_of=self.head)[-limit:][::-1]
         # Resolve the selected IDs through the engine, including on warm boots
         # where 30.10.90's transient since() sequence index can be empty.
-        keys = tuple(self._tail_ids)[-limit:][::-1]
+        keys = self._published[1][-limit:][::-1]
         return [_operation(json.loads(self._core.get("journal", str(key)))) for key in keys]
 
     def close(self):

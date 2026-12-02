@@ -12,8 +12,14 @@ from psycopg.conninfo import make_conninfo
 from .terminal import isolated_process
 
 
+def available_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
 @contextmanager
-def local_database(root):
+def local_database(root, *, temporary_port=False):
     try:
         import pgserver
     except ImportError:
@@ -35,7 +41,7 @@ def local_database(root):
         command("initdb", "-D", cluster, "-U", "edgesim", "--pwfile", password_file,
                 "--auth=scram-sha-256", "--encoding=UTF8", "--no-locale", check=True, stdout=subprocess.DEVNULL)
     password = password_file.read_text().strip()
-    port = int(os.environ.get("EDGESIM_PG_PORT","55432"))
+    port = available_port() if temporary_port else int(os.environ.get("EDGESIM_PG_PORT","55432"))
     if not 1 <= port <= 65535:
         raise ValueError("EDGESIM_PG_PORT must be between 1 and 65535")
     running = command("pg_ctl","-D",cluster,"status",capture_output=True).returncode == 0
@@ -59,11 +65,9 @@ def local_database(root):
                     details = stream.read().decode(errors="replace").strip()
             # On Windows an excluded TCP port can fail with access denied.
             # Retry only an implicit port and only for a diagnosed bind failure.
-            if (attempt == 0 and "EDGESIM_PG_PORT" not in os.environ
+            if (attempt == 0 and (temporary_port or "EDGESIM_PG_PORT" not in os.environ)
                     and "could not bind" in details.lower()):
-                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-                    probe.bind(("127.0.0.1", 0))
-                    port = probe.getsockname()[1]
+                port = available_port()
                 continue
             raise SystemExit(f"PostgreSQL startup failed on 127.0.0.1:{port}. Log: {log}\n"
                              + (details or "PostgreSQL did not append a diagnostic to the log."))
