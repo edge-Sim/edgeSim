@@ -35,6 +35,8 @@ This README is written for independent evaluation. It separates:
 
 Open **What happened while Remote was offline?** to inspect the arrival-time and recovered source-time views of R-5. **Reconstruct this moment** holds the cutoff fixed. **Run on fresh stores** repeats the measurement on isolated stores. **Compare a live timestamp** and **Rewind the live fleet** query the presenter's journal.
 
+During **Evaluator review**, the check list, custody bar, pressure comparison and SQL comparison fill from that run’s measurements. Select a recovery checkpoint to inspect events awaiting delivery or sealing at its journal sequence. Select a chart to inspect the evidence and raw JSON for its acceptance ID. [View a measured evaluator session](docs/evaluator-session.png).
+
 ![R-5 reconstructed at the same incident cutoff](docs/time-travel.png)
 
 ---

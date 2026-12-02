@@ -167,7 +167,7 @@ window.Evaluator = (() => {
     byId("rv-list").querySelectorAll("button").forEach(button => {
       button.setAttribute("aria-pressed", String(button.dataset.check === id));
     });
-    drawDetail(byId("rv-detail"), id, current?.report?.criteria?.[id], true);
+    drawDetail(byId("rv-detail"), id, (pending() ? current.measurements : current?.report?.criteria)?.[id], true);
   }
   function verdictCount(report) {
     return ids.filter(id => report?.criteria?.[id]?.verdict === "PASS").length;
@@ -177,20 +177,23 @@ window.Evaluator = (() => {
   }
   function render() {
     const report = current.report;
+    const active = pending();
+    const records = active ? current.measurements : report?.criteria;
+    ReviewSignals.update(current, records || {}, choose);
     const fresh = current.origin === "session";
-    const displayKey = current.origin + "/" + (report?.at || "");
+    const displayKey = active ? current.run_id + "/" + current.completed.length : current.origin + "/" + (report?.at || "");
     if (displayKey !== displayed) {
       displayed = displayKey;
-      const passes = verdictCount(report);
+      const passes = verdictCount({criteria:records});
       byId("rv-score").textContent = report ? passes + " / " + ids.length : "—";
-      byId("rv-score").classList.toggle("issue", Boolean(report && passes !== ids.length));
-      byId("rv-origin").textContent = report ? (fresh ? "Measured in this session" : "Bundled rehearsal") : "No completed review";
-      byId("rv-meta").textContent = report ? metadata(report) : "";
-      const hash = report?.source_sha256;
+      byId("rv-score").classList.toggle("issue", Boolean(active ? Object.values(records || {}).some(r => r.verdict === "FAIL") : report && passes !== ids.length));
+      byId("rv-origin").textContent = active ? "Measuring on fresh stores" : report ? (fresh ? "Measured in this session" : "Bundled rehearsal") : "No completed review";
+      byId("rv-meta").textContent = active ? "Live observations from the isolated run" : report ? metadata(report) : "";
+      const hash = active ? null : report?.source_sha256;
       byId("rv-build").textContent = hash ? "Source SHA-256 · " + hash.slice(0, 16) : "";
       byId("rv-build").title = hash || "";
       for (const button of byId("rv-list").children) {
-        const verdict = report?.criteria?.[button.dataset.check]?.verdict;
+        const verdict = records?.[button.dataset.check]?.verdict;
         const badge = button.lastChild;
         badge.textContent = verdict === "PASS" ? "✓" : verdict === "FAIL" ? "×" : "·";
         badge.className = verdict === "PASS" ? "rv-success" : "rv-failure";
@@ -198,7 +201,6 @@ window.Evaluator = (() => {
       }
       choose(selected);
     }
-    const active = pending();
     const box = byId("rv-progress"), status = byId("rv-status");
     box.hidden = current.state === "idle";
     box.classList.toggle("error", current.state === "error");
@@ -212,8 +214,8 @@ window.Evaluator = (() => {
     byId("rv-run").disabled = active || busy;
     byId("rv-cancel").hidden = !active;
     byId("rv-cancel").disabled = current.state === "cancelling" || busy;
-    byId("rv-json").disabled = !report;
-    byId("rv-export").disabled = !report;
+    byId("rv-json").disabled = active || !report;
+    byId("rv-export").disabled = active || !report;
   }
   function problem(error) {
     const box = byId("rv-progress");

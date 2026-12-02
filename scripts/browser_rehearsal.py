@@ -135,6 +135,13 @@ def rehearse_review(page, url, directory):
     panel.get_by_text("Measured in this session", exact=True).wait_for(timeout=180000)
     assert panel.locator("#rv-score").inner_text() == "12 / 12"
     assert panel.locator("#rv-detail .rv-sample").count() == 4
+    panel.locator("#rv-history [data-stage='Link restored']").click()
+    assert "22 / 68" in panel.locator("#rv-signals").inner_text()
+    assert "46 awaiting seal" in panel.locator("#rv-signals").inner_text()
+    panel.locator("#rv-history [data-stage='Fully sealed']").click()
+    assert "68 / 68" in panel.locator("#rv-signals").inner_text()
+    panel.locator("#rv-signals").get_by_role("button", name="R-5 during the outage", exact=False).click()
+    assert "325 kPa" in panel.locator("#rv-detail").inner_text()
     for label, extension in (("Download JSON","json"), ("Export report","html")):
         with page.expect_download() as downloaded:
             panel.get_by_role("button", name=label).click()

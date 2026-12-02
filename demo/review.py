@@ -18,6 +18,9 @@ class Review:
         self._state = "idle"
         self._stage = ""
         self._completed = []
+        self._measurements = {}
+        self._custody = None
+        self._stages = []
         self._run_id = None
         self._error = None
         self._report = None
@@ -28,6 +31,7 @@ class Review:
             if self._report is None and BUNDLED.is_file():
                 self._report = json.loads(BUNDLED.read_text(encoding="utf-8"))
             return {"state": self._state, "stage": self._stage, "completed": list(self._completed),
+                    "measurements": self._measurements.copy(), "custody": self._custody, "stages": list(self._stages),
                     "run_id": self._run_id, "error": self._error,
                     "origin": self._origin, "report": self._report}
 
@@ -41,18 +45,26 @@ class Review:
                 self._stage = "Preparing the review"
                 self._error = None
                 self._completed = []
+                self._measurements = {}
+                self._custody = None
+                self._stages = []
                 self._stop = Event()
                 self._thread = Thread(target=self._run, name="evaluator-review")
                 self._thread.start()
         return self.status()
 
-    def _progress(self, stage, label=None):
+    def _progress(self, stage, label=None, record=None):
         with self._lock:
             if self._stop.is_set():
                 raise InterruptedError("Review cancelled")
             if stage:
                 self._stage = stage
-            if label:
+            if label == "custody":
+                self._custody = record
+                if record["stage"] != "Single operation":
+                    self._stages.append(record)
+            elif label:
+                self._measurements[label] = record
                 self._completed.append(label)
 
     def _run(self):

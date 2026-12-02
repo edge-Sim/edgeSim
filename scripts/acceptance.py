@@ -142,7 +142,7 @@ def collect(store, path, tmp, progress):
     mutations = []
     def record(label, ok, evidence):
         results[label] = {"verdict":"PASS" if ok else "FAIL","evidence":evidence}
-        progress(None, label)
+        progress(None, label, results[label])
     store.init_schema()
     enable_observer(store)
     journal = None
@@ -176,7 +176,10 @@ def collect(store, path, tmp, progress):
             before = journal.head
             expected = retained_identities(sim)
             def capture(stage):
-                return sample(sim, journal, stage, before, expected)
+                point = sample(sim, journal, stage, before, expected)
+                if index == 0:
+                    progress(None, "custody", point)
+                return point
             samples = [capture("Partitioned")]
             time.sleep(.005)
             sim.control("heal")
@@ -299,7 +302,7 @@ def source_fingerprint():
     return h.hexdigest()
 
 
-def run_review(progress=lambda stage, label=None: None, stop=None):
+def run_review(progress=lambda stage, label=None, record=None: None, stop=None):
     started = time.monotonic()
     at = datetime.now(timezone.utc).isoformat()
     progress("Starting a disposable PostgreSQL cluster")
